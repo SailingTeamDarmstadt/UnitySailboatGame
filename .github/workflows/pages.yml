@@ -1,0 +1,75 @@
+# Builds the game for the browser (WebGL) and publishes it on GitHub Pages.
+#
+# One-time setup:
+#   1. Settings → Pages → Build and deployment → Source: "GitHub Actions".
+#   2. Settings → Secrets and variables → Actions: add UNITY_EMAIL, UNITY_PASSWORD and
+#      UNITY_LICENSE (Unity's license file contents; see https://game-ci.com/docs/github/activation).
+# Pages serves over HTTPS, so gamepads work there on every device (plain http on the LAN does not).
+name: Build and publish to GitHub Pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # the Unity WebGL image needs more disk than a runner has free by default
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          large-packages: false
+
+      - uses: actions/checkout@v4
+
+      - name: Cache Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('Packages/packages-lock.json', 'ProjectSettings/ProjectVersion.txt') }}-${{ hashFiles('Assets/**/*.meta') }}
+          restore-keys: |
+            Library-WebGL-${{ hashFiles('Packages/packages-lock.json', 'ProjectSettings/ProjectVersion.txt') }}-
+            Library-WebGL-
+
+      # the editor version comes from ProjectSettings/ProjectVersion.txt;
+      # WebBuild.Run sets Gzip + decompression fallback (Pages sends no Content-Encoding) and
+      # writes Builds/WebGL
+      - name: Build WebGL
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: WebGL
+          buildMethod: SailSim.EditorTools.WebBuild.Run
+
+      - name: Check output
+        run: test -f Builds/WebGL/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: Builds/WebGL
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
