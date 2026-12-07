@@ -1,0 +1,391 @@
+# SailSim
+
+Small Unity sailboat game: sail a 6.5 m keelboat in configurable wind and waves.
+Human-playable now; structured so a learned controller (e.g. a VLA) can drive
+the same boat later.
+
+## Run
+
+1. Unity Hub → **Add → Add project from disk** → this folder (Unity 6000.3.28f1).
+2. Open `Assets/Scenes/Main.unity` and press Play.
+
+Everything (water, islands, marks, boat, camera, HUD) is built from code by `GameBootstrap`, so
+there are no prefabs or materials to maintain.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| A / D or ← / → | Rudder port / starboard |
+| W / S or ↑ / ↓ | Ease the sail out (open) / haul it in (close) |
+| R | Reset all boats and restart the race countdown |
+| Right mouse drag, scroll | Orbit / zoom camera (split screen: the view under the pointer) |
+| H | Hide HUD |
+| Esc | Pause; settings for wind, waves, game mode and bot level |
+| 1 / 2 / 3 | Solo / race the bot / two-player split screen |
+| B | Bot level: Easy → Normal → Hard (vs-bot mode) |
+
+In split screen, player 1 (left view, white boat) uses **WASD** and player 2 (right view,
+red boat) uses the **arrow keys**; R restarts for both.
+
+### Gamepad
+
+| Control | Action |
+| --- | --- |
+| Left stick / d-pad ← → | Rudder (the stick in proportion) |
+| LT / d-pad ↑ | Ease the sail out (faster the harder you pull) |
+| RT / d-pad ↓ | Haul the sail in |
+| Y | Restart |
+| View | Hide HUD |
+| Menu | Pause / settings (the menu itself is used with the mouse) |
+
+Single player takes any pad; in split screen the first pad drives player 1, the second player 2.
+Keyboard and pad work at the same time.
+
+Wired Xbox One controllers have no macOS driver, so the editor and Mac builds don't see them,
+but Chrome has its own driver for them: use the browser build. In a browser a pad only appears
+after its first button press.
+
+## Browser build
+
+Needs **Web Build Support** for the editor version (Unity Hub → Installs → Add modules).
+Menu **SailSim → Build for Browser (WebGL)**, or
+
+    Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.WebBuild.Run
+
+writes `Builds/WebGL`. Serve it over HTTP and open it in Chrome:
+
+    python3 -m http.server 8080 -d Builds/WebGL     # http://localhost:8080
+
+The protocol server is not in the browser build.
+
+`.github/workflows/pages.yml` builds it on every push to `main`/`master` and publishes it on
+GitHub Pages (setup steps at the top of the file). Pages is HTTPS, so gamepads work on any
+device; Chrome only lets secure pages (and `localhost`) read them.
+
+The boom is not steered directly: the sheet sets how far out it may swing.
+Haul in (S / ↓) to go upwind (about 45° off the wind is the limit), ease out (W / ↑) downwind.
+
+## Game modes
+
+| Mode | What | Choose with |
+| --- | --- | --- |
+| Solo | you against the clock (best time saved per map) | key 1, `solo` |
+| Vs bot | you against a charcoal/orange bot boat (race maps only) | key 2, `bot` |
+| Split screen | two players on one keyboard, left/right views | key 3, `split` |
+
+Set the start mode with `GameBootstrap.mode`, `"mode": "bot"` in the config file or
+`-sailsim-mode bot` on the command line; the bot level with `botDifficulty`, `"bot": "hard"`
+or `-sailsim-bot hard`. Switching mode in game reloads the scene (wind sliders reset to the map's).
+
+The bot is the `CourseAutopilot`. It sails under the same conditions as you: barrels, rocks and
+motorboats are solid for it, whales throw it and whirlpools carry it. Its levels change the boat,
+not the lines it sails: Easy has 80 % sail and rounds marks wide, Hard has 70 % hull drag. On
+Island Sprint it finishes in about **3:10–4:00 / 3:00–4:05 / 2:50–3:20** (Easy / Normal / Hard),
+depending on how the whales and motorboats happen to line up with it.
+
+How it gets round:
+
+- **Route**: a grid over the course marks islands and shallows (deeper with bigger waves),
+  whirlpools, rock spires, the barrel field and marks as blocked; A* (`CourseRouter`), costed for
+  the wind (beating takes about twice as long), finds the way round them, and the bot steers for
+  the farthest point of it in sight. Where a map has autopilot via-points (`CourseWaypoint.autopilotVia`;
+  on Island Sprint round the north end of the barrel field and, on leg 4, between the whirlpool and
+  the Needle) it follows them while the wind is within 45° of the map's design wind; otherwise the
+  router chooses.
+- **The next few seconds**: ten times a second it tries headings up to 80° off its course and
+  sails each one 7 s ahead against where the motorboats will be (their loops are fixed), where
+  bubbling whales will come up, the rocks, barrels, marks, whirlpools and shallows, and takes the
+  cheapest; a power-up near its path draws it a little.
+- **Boat handling**: it eases to bear away and sheets in part way to gybe (a fully eased boom
+  slamming across broaches the boat), eases when heeled over in strong wind, reverses the rudder
+  when going astern, tacks early when shallows lie ahead, and if it runs aground sails for the
+  deepest water nearby.
+
+At the start it sails straight for the line from its slot and times it, easing the sail out to
+lose speed when it would get there before the gun (it crosses 2-4 s after it). It rounds a mark
+on an arc about 8 m out (Easy 14 m, Hard 7 m), turning as it goes round rather than overshooting
+and turning afterwards. It also steers clear of boats close ahead or alongside (less so right at a
+mark), and comes back to start or finish again if it crossed a line outside its ends.
+
+In other weather (Esc menu, config file) it keeps going but is slower: about 4:00–4:40 with the
+wind from the west, south or north-east, 5:10 with an easterly (the start and leg 1 become a
+beat), 5:00–7:45 in 14 m/s with 1.5 m waves (where the old autopilot ran aground; how long
+depends on whether a whale throws it into the whirlpool) and 7:10–7:40 in a 4 m/s breeze (too
+slow to get out of a whale's way; the old autopilot, sailing through hazards, took 4:47). At
+20 m/s with 2.5 m waves it cannot get round (neither could the old autopilot), and a whale can
+throw it onto a shoal it cannot sail off in light air.
+
+With two boats, both start side by side, mirrored about the line from the middle of the start
+line to where they pass the first mark, so both sail the same distance. On the Sprint start the
+northern boat still sails a slightly freer angle to Mark 1 (worth about 2 s in an autopilot test);
+against the bot, the bot takes that slot, in split screen it is player 1's.
+
+Against the bot, boats collide; in split screen they sail through each other. The Esc menu has a
+"Boats collide" toggle for the current mode (applies at once); the defaults are `botCollisions` /
+`splitCollisions` in the inspector or the config file. Every boat starts on its own slot, 14 m apart. The HUD shows your place, the standings, the other boats on the minimap and
+name tags over them. In split screen one larger minimap (both players' boats, trails and next
+marks) and both players' keys sit in a shared box at the bottom centre.
+
+Some keyboards cannot register many keys at once, so a key held by one player may block a key
+of the other. That is a hardware limit (key rollover); an external keyboard usually helps.
+
+Headless check (every boat sailed by the autopilot; split mode also writes frames to `Logs/Versus/`):
+
+```sh
+Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.VersusTest.Run \
+  -sailsim-mode bot -sailsim-bot hard -logFile versus.log
+grep '^VERSUS' versus.log
+```
+
+The bot alone (your boat parked out of the way), with its leg times, every hazard it touches and
+a chart of its track with the hazards in `Logs/Bot/`. `-bottest-delay 9` restarts the race 9 s in,
+which shifts the whale and motorboat schedules against the bot; `-sailsim-config` tries other
+weather:
+
+```sh
+Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.BotTest.Run \
+  -sailsim-mode bot -sailsim-bot normal -bottest-delay 9 -logFile bot.log
+grep '^BOTTEST' bot.log
+```
+
+## Wind and waves
+
+- **In game:** press Esc (pauses the game) and use the sliders.
+- **Inspector:** `Environment` object → `EnvironmentManager` → `wind` / `waves`.
+- **File:** `SailSimConfig.json` next to `Assets/` (or `-sailsim-config <path>`
+  on the command line), same shape as `EnvironmentManager.ToJson()`:
+
+```json
+{
+  "wind":  { "directionDeg": 0, "speed": 6, "gustStrength": 0.2, "gustPeriod": 12,
+             "directionVariationDeg": 8, "seed": 1 },
+  "waves": { "height": 0.4, "wavelength": 18, "alignWithWind": true, "directionDeg": 0,
+             "spreadDeg": 30, "steepness": 0.5, "waveCount": 6, "seed": 1 }
+}
+```
+
+Directions are compass "from" directions (0 = north = +Z, 90 = east = +X).
+
+## Race minigame: Island Sprint (default map)
+
+A 2–3 minute point-to-point course (`RaceMaps.Sprint`, ~650 m), laid for the
+8 m/s northerly wind the map sets. No beating: every leg is a reach or a run and
+each mark needs a gybe.
+
+1. **Start**: 10 s countdown, then cross the north–south line (start boat / orange
+   pin) heading east. Over the line at the gun = OCS: go back behind it.
+2. Beam reach east to **Mark 1**, leave it to **starboard**.
+3. Broad reach SW through the Narrows (Northpoint / Kettle) to **Mark 2**, leave to **port**.
+4. Reach ESE to **Mark 3**, leave to **starboard**.
+5. Broad reach SW through the Needle (two rocks) to the **finish line**.
+
+**Action on the course** (map data: `barrelFields`, `boostPickups`, `npcRoutes`, `rockClusters`,
+`whales`, `whirlpools`, `windPatches` in `RaceMapDefinition`):
+
+- **Barrel field** across leg 1: ~30 floating red and blue drums in staggered rows that drift and
+  bob. They are solid: hitting one costs speed and knocks it away a few metres (R puts them back).
+  Weave through or go round the ends.
+- **Power-ups**: five spinning cyan gems over a glowing ring, each 15-20 m off the direct line.
+  Touch one for a single kick of +3.5 m/s along the bow (capped at 17.5 kn, "BOOST!" in the HUD);
+  it is then gone for everyone until the restart.
+- **Rock spires**: a cluster of jagged rocks (4-12 m high) on the line just after Mark 2. Solid.
+- **Motor traffic** on fixed loops, none of it gives way: a motorboat across leg 1 after the
+  start, a jet ski at the Narrows entrance, a patrol boat at the Narrows exit, a fishing boat
+  across legs 2 and 3 and a slow ferry turning just after the Needle.
+
+- **Whales** (seven: one each on legs 1-3, four on the last leg) swim circles under water and come
+  up every 9-11 s. Every other time, a whale aims at the nearest boat within 35 m: a growing oval
+  of bubbles, long along the whale's path, marks where that boat will be about 1.5 s after the
+  bubbles end if it holds its course - turn away or get hit. You are hit only if the whale's body
+  comes up under your hull: you lose most of your speed, are thrown sideways away from it and
+  slewed round ("WHALE!"), and are then left alone by all whales for 20 s. While a whale is up it
+  is solid: sail into it and you stop.
+- **Whirlpool** on leg 4 (48 m across, with the leg-4 power-up near its centre): water flowing
+  inwards along the drawn spiral, strongest in the lighter band round each line (about a third
+  of that between lines) and faster towards the centre (~3 m/s at the rim, ~7 m/s inside). It is
+  real moving water: you keep your speed through the water but get carried along the lines, and
+  can ride a line or cut across between them. Strength: `maxCurrent` in the map's `WhirlpoolSpec`.
+  The sea surface sinks into a funnel (about 3 m deep at the centre); boats ride down into it.
+- **Gusts and calms**: darker, ruffled water (cat's paws) has ~35 % more wind; pale, glassy water
+  about half (in the lee of Northpoint and the Needle, and south of the line on leg 3).
+
+All of it is on the minimap and works the same for every boat, the bot included.
+
+The whale is a procedural mesh (`WhaleModel`): its tail beats as it swims, and when it comes
+up its body follows one arched path over the surfacing spot, so it blows, rolls its humped back
+over and slips down head first with the flukes coming up last. To use a real model instead (not animated), put an FBX at
+`Assets/Resources/Models/Whale.fbx` (e.g. the CC0 [Whale by Quaternius](https://poly.pizza/m/JGFwp6xWgk));
+it is turned to face along its longest axis and scaled to 12 m.
+
+The map uses the **arcade boat** (`BoatTuning.Arcade`: more sail, less wave drag,
+lower centre of mass, bigger rudder): about 9–11 kn reaching and 7–8 kn running,
+against 4–4.5 kn for the realistic boat. The built-in autopilot finishes in about
+2:58; your best hand-sailed time per map is saved and shown in the HUD. R restarts.
+
+The HUD shows the countdown, the race clock, the next mark (with a pointer in the
+3D view) and the course on the minimap. A yellow dashed arrow on the water round every mark shows which
+way to go round it; it disappears once you have rounded that mark (in split screen each player
+sees their own arrows). Touching a mark is counted.
+
+`RaceManager` tracks any number of boats (`Register(boat, name)`, `Standings()`, `Place(e)`);
+the map has three start slots. `CourseAutopilot` is an `IBoatControlSource` that sails the
+course and can drive opponent boats. Agents get the race state in
+`BoatObservation` (`nextWaypoint`, `nextWaypointBearingDeg`, `raceClock`, ...).
+
+Other maps: `archipelago` (a ~28 min triangle course with a long beat, realistic
+boat) and `random` (the free-sailing random islands). Choose with
+`GameBootstrap.map`, `"map": "..."` in the config file, or `-sailsim-map <name>` on
+the command line. A `wind` block in the config file overrides the map's wind.
+
+Headless check of the course (autopilot sails it; chart and frames go to `Logs/Race/`):
+
+```sh
+/Applications/Unity/Hub/Editor/6000.3.28f1/Unity.app/Contents/MacOS/Unity \
+  -batchmode -projectPath . -executeMethod SailSim.EditorTools.RaceTest.Run -logFile race.log
+grep '^RACE' race.log
+```
+
+Boat speed per wind angle (islands removed), optionally with other tuning values:
+
+```sh
+Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.SpeedTest.Run \
+  -tune "arcade" -logFile speed.log          # or -tune "sail=32,wave=0.001,com=-1.3,wind=8"
+grep '^SPEED' speed.log
+```
+
+## Islands (random map)
+
+With `"map": "random"`, `IslandManager` (the `Islands` object) generates seeded islands with beaches and
+shelving shallows around the start point. The boat's hull and keel collide with
+them, so it runs aground at about 1.3 m depth. Change `settings` in the
+inspector and call `Rebuild()`, or add an optional block to the config file
+(an `islands` block without a `map` key also selects the random map):
+
+```json
+"islands": { "enabled": true, "seed": 1, "count": 7, "areaRadius": 700,
+             "minRadius": 40, "maxRadius": 140, "maxHeight": 35,
+             "clearRadius": 130, "seabedDepth": 25 }
+```
+
+`IslandManager.Instance.GetTerrainHeight / GetWaterDepth` give the ground height
+and depth anywhere; `BoatObservation.waterDepth` reports it at the boat.
+
+## Driving the boat from code
+
+`GameBootstrap.Instance.Env` is a `SailboatEnv`:
+
+```csharp
+env.SetAgentControl(true);             // take over from the keyboard
+var obs = env.ResetEpisode(windSeed: 3);
+env.SetAction(rudder: 0.2f, sheet: 0.4f);
+obs = env.GetObservation();            // heading, speed, heel, apparent wind, ...
+Texture2D frame = env.CaptureFrame(224, 224);
+```
+
+For a policy in another process (Python, ROS) use the simulator protocol server below.
+
+## Simulator protocol server
+
+The game can serve the simulator protocol of `sailboat-simulator`
+(`docs/sim_protocol.md`, v0.2): a client connects over a WebSocket, loads a scenario and sails
+one or more boats, in lockstep (time advances only inside `step`, deterministic) or in real time.
+It is off unless the command line asks for it, so the game is unchanged without the flag.
+
+```sh
+# headless (no graphics, no cameras), from the editor:
+/Applications/Unity/Hub/Editor/6000.3.28f1/Unity.app/Contents/MacOS/Unity -batchmode -nographics \
+  -projectPath . -executeMethod SailSim.Protocol.EditorTools.ProtocolServerRunner.Run \
+  -sailsim-server 8765 -logFile server.log
+grep SAILSIM server.log        # "SAILSIM protocol server listening on ws://127.0.0.1:8765 ..."
+
+# with cameras (render): the same without -nographics; a built player: Player -sailsim-server
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-sailsim-server` | serve on `ws://127.0.0.1:8765` |
+| `-sailsim-server 9000` | another port |
+| `-sailsim-server 0.0.0.0:9000` | listen on every interface (another machine can connect; there is no authentication) |
+
+One client at a time: while a session lasts, another connection gets `error` `unsupported` and is
+closed. A client must name the protocol version in `hello` (0.2).
+
+In the editor: **SailSim → Play with protocol server** (only for that play session). The batch
+runner keeps the editor serving until it is killed. Batchmode cannot open a project the editor
+has open; run it on a copy of the project then.
+
+What it serves:
+
+- **Scenarios** by name: `sprint` (Island Sprint, arcade boat) and `archipelago` (realistic boat),
+  their courses and start slots. Inline scenarios (the scenario YAML as JSON, named by `load.name`,
+  else `"inline"`) on one of those two maps, with their own course, start, wind and buoys; the course maps to a `RaceMapDefinition` as in
+  `scenarios/README.md` (`rounding_radius` → `RaceManager.roundingRadius`, the start line's
+  starboard end is drawn as the committee boat, which is visual only). `loaded.course.marks` holds
+  the marks the sequence uses; a mark no element uses is not placed. The catalog's KML maps answer
+  `unknown_map` until shared maps (roadmap step 7).
+- **Buoys**: `loaded.buoys` lists every mark that is not a course mark, with its colour and
+  collision radius: Archipelago's channel buoys and danger mark (0.8 m), and an inline scenario's
+  `buoys`, which are spawned as floating marks (green: a cone, any other colour: a can in that
+  colour). They are solid, the built-in bot steers round them, and touching one is a `collision`
+  with `other: "buoy"`, not a mark touch.
+- **Hazards**: `loaded.hazards` lists the static hazards of the world as built: rock spires
+  (`"rock"`, radius 1.25 × the spire's radius, its widest at the waterline) and barrels
+  (`"barrel"`, at their anchors, radius: the collider plus the drift circle). Island Sprint has 7
+  rocks and 27 barrels; Archipelago none. Whales, motorboats and whirlpools move and are not
+  listed. Empty with `hazards: false`; with `randomise_hazards` it is the layout of the `load`'s
+  seed.
+- **Policy keys**: an inline scenario's `sensors`, `chart` and `instruction` (what a policy may
+  know, `sim_protocol.sensors`) are accepted and ignored: the session always reports everything.
+- **Options**: `physics` (`arcade` | `realistic`), `hazards` (false removes barrels, power-ups,
+  rock spires, motorboats, whales and whirlpools; gusts and calms stay), `wave_height`,
+  `boat_collisions`, `randomise_hazards`. A session ignores `SailSimConfig.json`.
+- **Seeds**: `wind.seed = seed`, `waves.seed = seed + 1` at every `reset`; hazard layouts keep the
+  map's seeds unless `randomise_hazards` (then a `reset` with a new seed rebuilds the world).
+- **Boats**: up to 8; controller `external` (protocol actions), `builtin` (the `CourseAutopilot`
+  at Normal level; it follows the course's via points while the wind is within 45° of the
+  scenario's wind) or `human` (keyboard, real time only; two at most, WASD and arrows in split
+  screen). Rudder commands saturate at 35°, the boom limit at 5–85° (reported in `loaded`).
+- **`aground`**: the hull or keel collider touches the island terrain (land, or the seabed shelving
+  up to an island). The open sea floor (20–25 m) is far below any keel. Touching anything else is
+  a `collision`, named in the event's `other`: a boat id, `mark` (a course mark), `buoy`, `barrel`,
+  `motorboat`, `whale` (also when a whale throws the boat), `rock` or `object`.
+- **Cameras** (not with `-nographics`): `onboard` (cockpit, over the bow, heels with the boat),
+  `chase` (14 m behind, 5 m up) and `chart` (straight down, north up, 150 m north–south).
+
+**Physics profiles.** `arcade` is `BoatTuning.Arcade` (Island Sprint's boat). `realistic` is only a
+named placeholder for now: it is `BoatTuning.Realistic`, the game's default keelboat tuning,
+**not yet calibrated** against the real boat or MuJoCo. Calibrating it (speed polar, turn rate,
+heel) is a separate step (roadmap step 4).
+
+**How lockstep works.** Between requests the world is frozen (`Time.timeScale = 0`). A `step`
+runs whole physics ticks (0.02 s): each frame advances game time by exactly k ticks
+(`Time.captureDeltaTime`, k ≤ 50 and never more than the ticks still to go), so Unity runs its
+normal FixedUpdate loop (EnvironmentManager, boats, hazards, RaceManager, physics, in their
+usual order) exactly the requested number of times. Rigidbody interpolation is off in lockstep, because
+interpolated transforms depend on frame timing. A `reset` puts every boat, hazard and the clock
+back without rebuilding the scene, and gives the same episode as a fresh `load`. Real time
+runs at `realtime_factor` × wall clock from the `reset` reply on.
+
+**Smoke test** (needs `pydantic` and `websockets`; validates every message against the spec's
+models):
+
+```sh
+PYTHONPATH=../sailboat-simulator/src/sim_protocol python Tools/protocol_smoke.py
+PYTHONPATH=../sailboat-simulator/src/sim_protocol python Tools/protocol_smoke.py --only determinism --det-steps 1500
+```
+
+Code: `Assets/Scripts/Protocol/` (WebSocket server, session, scenarios, probes, cameras).
+
+## Headless check
+
+```sh
+/Applications/Unity/Hub/Editor/6000.3.28f1/Unity.app/Contents/MacOS/Unity \
+  -batchmode -projectPath . -executeMethod SailSim.EditorTools.SmokeTest.Run -logFile smoke.log
+grep '^SMOKE' smoke.log
+```
+
+A scripted autopilot sails a reach, both tacks, a run and into irons; telemetry
+goes to the log and camera frames to `Logs/Smoke/`.
+
+See `docs/ARCHITECTURE.md` for module boundaries and conventions.
