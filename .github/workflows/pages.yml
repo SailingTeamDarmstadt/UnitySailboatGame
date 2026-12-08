@@ -56,6 +56,8 @@ jobs:
         with:
           targetPlatform: WebGL
           buildMethod: SailSim.EditorTools.WebBuild.Run
+          # Unity 6000.3.x images only exist in GameCI's image series 4; the action defaults to 3
+          containerRegistryImageVersion: 4
 
       - name: Check output
         run: test -f Builds/WebGL/index.html
