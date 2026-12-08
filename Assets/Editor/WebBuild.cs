@@ -45,6 +45,8 @@ namespace SailSim.EditorTools
             PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
             PlayerSettings.WebGL.decompressionFallback = true;
             PlayerSettings.runInBackground = true;
+            // Assets/WebGLTemplates/FullWindow: the canvas fills the browser window
+            PlayerSettings.WebGL.template = "PROJECT:FullWindow";
 
             var scenes = new System.Collections.Generic.List<string>();
             foreach (EditorBuildSettingsScene s in EditorBuildSettings.scenes)
