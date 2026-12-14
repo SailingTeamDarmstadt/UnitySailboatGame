@@ -370,7 +370,7 @@ namespace SailSim.Protocol
     }
 
     /// <summary>
-    /// An inline scenario, checked as scripts/scenario.py's load_scenario checks a file (structure,
+    /// An inline scenario, checked as scripts/scenarios/scenario.py's load_scenario checks a file (structure,
     /// ranges, course well-formedness); failures are invalid_scenario. Positions on land are not checked
     /// (check_positions needs the map's water polygons).
     /// </summary>
@@ -398,7 +398,7 @@ namespace SailSim.Protocol
             public MarkKind Kind { get { return color as string == "green" ? MarkKind.StarboardHand : MarkKind.PortHand; } }
         }
 
-        // scripts/scenario.py COLORS
+        // scripts/scenarios/scenario.py COLORS
         static readonly Dictionary<string, Color> ColorRgb = new Dictionary<string, Color>
         {
             { "orange", new Color(1f, 0.5f, 0f) }, { "red", new Color(1f, 0f, 0f) }, { "green", new Color(0f, 0.8f, 0f) },

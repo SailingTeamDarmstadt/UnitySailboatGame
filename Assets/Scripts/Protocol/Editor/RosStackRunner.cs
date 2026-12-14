@@ -9,7 +9,7 @@ namespace SailSim.Protocol.EditorTools
 {
     /// <summary>
     /// One click to watch the ROS navigation stack sail the game's boat live: SailSim / Race the ROS stack.
-    /// Enters Play mode with the protocol server on, then runs sailboat-simulator's scripts/unity_live.sh,
+    /// Enters Play mode with the protocol server on, then runs sailboat-simulator's scripts/sim/unity_live.sh,
     /// which starts the planner, route follower, controller and sim_bridge_node in Docker; they connect to
     /// the server, load the scenario and sail it at real speed. Leaving Play mode stops the container.
     ///
@@ -45,7 +45,7 @@ namespace SailSim.Protocol.EditorTools
             }
         }
 
-        static string Script { get { return Path.Combine(Repo, "scripts", "unity_live.sh"); } }
+        static string Script { get { return Path.Combine(Repo, "scripts", "sim", "unity_live.sh"); } }
 
         [MenuItem(Menu + "Island Sprint", false, 20)]
         static void Sprint() { Begin("unity_sprint", ""); }
@@ -65,7 +65,7 @@ namespace SailSim.Protocol.EditorTools
             string dir = EditorUtility.OpenFolderPanel("sailboat-simulator checkout", Repo, "");
             if (string.IsNullOrEmpty(dir)) return;
             EditorPrefs.SetString(RepoKey, dir);
-            Debug.Log("SAILSIM: ROS stack from " + dir + (File.Exists(Script) ? "" : " (no scripts/unity_live.sh there!)"));
+            Debug.Log("SAILSIM: ROS stack from " + dir + (File.Exists(Script) ? "" : " (no scripts/sim/unity_live.sh there!)"));
         }
 
         static void Begin(string scenario, string args)
