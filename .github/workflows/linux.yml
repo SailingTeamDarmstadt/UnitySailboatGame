@@ -1,0 +1,121 @@
+# Builds the game for Linux (x86_64), to run the simulator protocol server headless on a Linux
+# machine or cluster node (docs/LINUX.md), and checks the build: it starts it without a display or
+# GPU (xvfb, software rendering, as on a CPU-only cluster node) and runs Tools/protocol_smoke.py
+# against it.
+#
+# Needs the same secrets as pages.yml (UNITY_EMAIL, UNITY_PASSWORD, UNITY_LICENSE). The build is
+# uploaded as the artifact "SailSim-linux" (a .tar.gz, which keeps the executable bit).
+name: Linux build (simulator server)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      simulator_ref:
+        description: "sailboat-simulator branch, tag or commit whose sim_protocol the smoke test uses"
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          large-packages: false
+
+      - uses: actions/checkout@v4
+
+      - name: Cache Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Linux-${{ hashFiles('Packages/packages-lock.json', 'ProjectSettings/ProjectVersion.txt') }}-${{ hashFiles('Assets/**/*.meta') }}
+          restore-keys: |
+            Library-Linux-${{ hashFiles('Packages/packages-lock.json', 'ProjectSettings/ProjectVersion.txt') }}-
+            Library-Linux-
+
+      # LinuxBuild.Run writes Builds/Linux/SailSim.x86_64 (Mono, runs in the background)
+      - name: Build Linux
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: StandaloneLinux64
+          buildMethod: SailSim.EditorTools.LinuxBuild.Run
+          # Unity 6000.3.x images only exist in GameCI's image series 4; the action defaults to 3
+          containerRegistryImageVersion: 4
+
+      - name: Package
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" Builds
+          test -x Builds/Linux/SailSim.x86_64
+          tar -czf SailSim-linux.tar.gz -C Builds Linux
+          ls -lh SailSim-linux.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SailSim-linux
+          path: SailSim-linux.tar.gz
+          retention-days: 30
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: CptK/sailboat-simulator
+          ref: ${{ inputs.simulator_ref || 'main' }}
+          path: sailboat-simulator
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: SailSim-linux
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglu1-mesa
+          pip install pydantic websockets pyyaml numpy pillow
+          tar -xzf SailSim-linux.tar.gz
+
+      # no display and no GPU: xvfb gives a virtual display, Mesa draws with the CPU (OpenGL core)
+      - name: Start the server
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" Linux/SailSim.x86_64 -batchmode -force-glcore \
+            -sailsim-server 127.0.0.1:8765 -logFile "$PWD/server.log" &
+          for i in $(seq 1 120); do
+            grep -q "SAILSIM protocol server listening" server.log 2>/dev/null && break
+            sleep 1
+          done
+          grep "SAILSIM protocol server" server.log
+          grep -q "cameras on" server.log
+
+      - name: Protocol smoke test
+        env:
+          PYTHONPATH: sailboat-simulator/src/sim_protocol
+        run: python Tools/protocol_smoke.py --url ws://127.0.0.1:8765
+
+      - name: Server log
+        if: always()
+        run: tail -n 200 server.log || true

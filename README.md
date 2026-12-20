@@ -376,6 +376,10 @@ PYTHONPATH=../sailboat-simulator/src/sim_protocol python Tools/protocol_smoke.py
 ```
 
 Code: `Assets/Scripts/Protocol/` (WebSocket server, session, scenarios, probes, cameras).
+On Linux servers and SLURM clusters, the Linux build serves it without the editor or a Unity
+license, headless with cameras (software rendering): see [docs/LINUX.md](docs/LINUX.md). The
+workflow `.github/workflows/linux.yml` builds it and smoke-tests it on every push.
+
 
 ## Headless check
 
