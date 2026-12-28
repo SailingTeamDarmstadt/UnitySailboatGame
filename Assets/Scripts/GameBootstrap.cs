@@ -15,7 +15,8 @@ namespace SailSim
     {
         Archipelago = 0,    // long buoyed triangle course, realistic boat (RaceMaps.Archipelago)
         RandomIslands = 1,  // seeded random islands around the origin, no course
-        Sprint = 2          // 2-3 minute downwind minigame course, arcade boat (RaceMaps.Sprint)
+        Sprint = 2,         // 2-3 minute downwind minigame course, arcade boat (RaceMaps.Sprint)
+        Generated = 3       // a random course from MapGenerator (mapSeed, generator); N draws the next one
     }
 
     public enum GameMode
@@ -99,6 +100,7 @@ namespace SailSim
         public const string MapArg = "-sailsim-map";
         public const string ModeArg = "-sailsim-mode";
         public const string BotArg = "-sailsim-bot";
+        public const string MapSeedArg = "-sailsim-map-seed";
 
         // Per-player layers in split screen (water grid, rounding arrows); each camera hides the other player's.
         const int WaterLayerP1 = 29;
@@ -106,6 +108,11 @@ namespace SailSim
 
         [Tooltip("Sprint = short minigame course; Archipelago = long race course; RandomIslands = free sailing.")]
         public MapKind map = MapKind.Sprint;
+
+        [Tooltip("Generated map: its seed. N in game goes to the next seed.")]
+        public int mapSeed = 1;
+        [Tooltip("Generated map: what MapGenerator makes.")]
+        public MapGenParams generator = new MapGenParams();
 
         [Tooltip("Solo, against the bot, or two players in split screen. Keys 1 / 2 / 3 switch in game.")]
         public GameMode mode = GameMode.Solo;
@@ -137,12 +144,13 @@ namespace SailSim
         public IList<Racer> Racers { get { return _racers.AsReadOnly(); } }
 
         readonly List<Racer> _racers = new List<Racer>();
-        readonly bool[] _keyWasHeld = new bool[4];
+        readonly bool[] _keyWasHeld = new bool[5];
 
         // In-game mode switches reload the scene; these carry the choice across the reload.
         static GameMode? s_modeOverride;
         static BotDifficulty? s_botOverride;
         static MapKind? s_mapOverride;
+        static int? s_mapSeedOverride;
         static bool? s_splitCollisions;
         static bool? s_botCollisions;
 
@@ -152,6 +160,7 @@ namespace SailSim
             s_modeOverride = null;
             s_botOverride = null;
             s_mapOverride = null;
+            s_mapSeedOverride = null;
             s_splitCollisions = null;
             s_botCollisions = null;
             Session = null;
@@ -190,6 +199,10 @@ namespace SailSim
                 MapKind kind;
                 if (TryParseMap(mapArg, out kind)) map = kind;
             }
+            string seedArg = CommandLineValue(MapSeedArg);
+            int seedValue;
+            if (seedArg != null && int.TryParse(seedArg, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out seedValue))
+                mapSeed = seedValue;
             string modeArg = CommandLineValue(ModeArg);
             if (modeArg != null)
             {
@@ -204,16 +217,24 @@ namespace SailSim
                 if (TryParseBot(botArg, out d)) botDifficulty = d;
             }
             if (s_mapOverride.HasValue) map = s_mapOverride.Value;
+            if (s_mapSeedOverride.HasValue) mapSeed = s_mapSeedOverride.Value;
             if (s_modeOverride.HasValue) mode = s_modeOverride.Value;
             if (s_botOverride.HasValue) botDifficulty = s_botOverride.Value;
 
             if (map == MapKind.Sprint) RaceMap = RaceMaps.Sprint();
             else if (map == MapKind.Archipelago) RaceMap = RaceMaps.Archipelago();
+            else if (map == MapKind.Generated)
+            {
+                RaceMap = MapGenerator.Generate(mapSeed, generator);
+                Debug.Log("SailSim: " + RaceMap.name + ": " + RaceMap.description);
+            }
             if (RaceMap != null)
             {
                 if (RaceMap.windSpeed > 0f && !configSetWind)
                 {
                     Environment.wind.speed = RaceMap.windSpeed;
+                    // a generated course is laid for its own wind direction (the built-in maps for the default, north)
+                    if (map == MapKind.Generated) Environment.wind.directionDeg = RaceMap.designWindDeg;
                     Environment.MarkDirty();
                 }
                 Islands.authored = RaceMap.islands;
@@ -748,6 +769,7 @@ namespace SailSim
             if (KeyPressed(GameKey.Digit3, 2)) SwitchMode(GameMode.SplitScreen);
             if (KeyPressed(GameKey.B, 3) && mode == GameMode.VsBot)
                 SetBotDifficulty((BotDifficulty)(((int)botDifficulty + 1) % 3));
+            if (KeyPressed(GameKey.N, 4) && map == MapKind.Generated) NextGeneratedMap();
         }
 
         bool KeyPressed(GameKey key, int slot)
@@ -779,6 +801,23 @@ namespace SailSim
             s_modeOverride = newMode;
             s_botOverride = botDifficulty;
             s_mapOverride = map;
+            s_mapSeedOverride = mapSeed;
+            ReloadCurrentScene();
+        }
+
+        /// <summary>Generated map: build the next seed's course (reloads the scene, keeps mode and bot level).</summary>
+        public void NextGeneratedMap()
+        {
+            if (map != MapKind.Generated) return;
+            s_modeOverride = mode;
+            s_botOverride = botDifficulty;
+            s_mapOverride = map;
+            s_mapSeedOverride = unchecked(mapSeed + 1);
+            ReloadCurrentScene();
+        }
+
+        void ReloadCurrentScene()
+        {
             Scene scene = SceneManager.GetActiveScene();
             if (scene.buildIndex >= 0)
             {
@@ -789,7 +828,7 @@ namespace SailSim
             UnityEditor.SceneManagement.EditorSceneManager.LoadSceneInPlayMode(scene.path,
                 new LoadSceneParameters(LoadSceneMode.Single));
 #else
-            Debug.LogWarning("SailSim: scene '" + scene.name + "' is not in the build settings; cannot switch mode");
+            Debug.LogWarning("SailSim: scene '" + scene.name + "' is not in the build settings; cannot reload it");
 #endif
         }
 
@@ -809,6 +848,7 @@ namespace SailSim
                 {
                     text = "A/D rudder · W/S sail out/in · R restart · RMB orbit · scroll zoom · H HUD · Esc settings · " + modes;
                     if (mode == GameMode.VsBot) text += " · B bot: " + botDifficulty;
+                    if (map == MapKind.Generated) text += " · N next map (seed " + mapSeed + ")";
                 }
                 r.Hud.helpText = text;
             }
@@ -840,6 +880,27 @@ namespace SailSim
             public IslandSettings islands = new IslandSettings();
         }
 
+        /// <summary>"mapSeed" and the "generator" block of the config file (missing fields keep MapGenParams' defaults).</summary>
+        [Serializable]
+        class GeneratorConfig
+        {
+            public int mapSeed = 1;
+            public Block generator = new Block();
+
+            [Serializable]
+            public class Block
+            {
+                public string template = "any";
+                public float size = 1f;
+                public float islands = 0.5f;
+                public float looks = 0f;
+                public float hazards = 0.5f;
+                public bool arcade = true;
+                public float minWind = 5f;
+                public float maxWind = 9f;
+            }
+        }
+
         [Serializable]
         class MapConfig
         {
@@ -856,6 +917,7 @@ namespace SailSim
             if (n == "sprint" || n == "island-sprint" || n == "minigame") { kind = MapKind.Sprint; return true; }
             if (n == "archipelago" || n == "race") { kind = MapKind.Archipelago; return true; }
             if (n == "random" || n == "randomislands" || n == "random-islands") { kind = MapKind.RandomIslands; return true; }
+            if (n == "generated" || n == "generator" || n == "gen") { kind = MapKind.Generated; return true; }
             kind = MapKind.Sprint;
             return false;
         }
@@ -889,7 +951,7 @@ namespace SailSim
                     string name = JsonUtility.FromJson<MapConfig>(json).map;
                     MapKind kind;
                     if (TryParseMap(name, out kind)) map = kind;
-                    else Debug.LogWarning("SailSim: unknown map '" + name + "' (use \"sprint\", \"archipelago\" or \"random\")");
+                    else Debug.LogWarning("SailSim: unknown map '" + name + "' (use \"sprint\", \"archipelago\", \"generated\" or \"random\")");
                 }
                 if (json.Contains("\"mode\"") || json.Contains("\"bot\"") || json.Contains("Collisions\""))
                 {
@@ -901,7 +963,24 @@ namespace SailSim
                     BotDifficulty d;
                     if (TryParseBot(mc.bot, out d)) botDifficulty = d;
                 }
-                if (json.Contains("\"islands\""))
+                if (json.Contains("\"mapSeed\"")) mapSeed = JsonUtility.FromJson<GeneratorConfig>(json).mapSeed;
+                if (json.Contains("\"generator\""))
+                {
+                    GeneratorConfig.Block g = JsonUtility.FromJson<GeneratorConfig>(json).generator;
+                    CourseTemplate t;
+                    if (MapGenParams.TryParseTemplate(g.template, out t)) generator.template = t;
+                    else Debug.LogWarning("SailSim: unknown generator template '" + g.template + "'");
+                    generator.size = g.size;
+                    generator.islands = g.islands;
+                    generator.looks = g.looks;
+                    generator.hazards = g.hazards;
+                    generator.arcade = g.arcade;
+                    generator.minWind = g.minWind;
+                    generator.maxWind = g.maxWind;
+                    generator.Sanitize();
+                }
+                // (the generator block has an "islands" field of its own)
+                if (json.Contains("\"islands\"") && !json.Contains("\"generator\""))
                 {
                     Islands.settings = JsonUtility.FromJson<IslandConfig>(json).islands;
                     // an islands block without a map choice means the random layout (older configs)

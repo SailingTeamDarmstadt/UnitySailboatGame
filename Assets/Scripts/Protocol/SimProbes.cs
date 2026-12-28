@@ -71,13 +71,14 @@ namespace SailSim.Protocol
     }
 
     /// <summary>
-    /// Off-screen cameras for render: "onboard" (in the cockpit looking over the bow, heeling with the
+    /// Off-screen cameras for render: "onboard" (in the cockpit looking over the bow), "bow" (at the stem head),
+    /// "masthead" (top of the mast, looking forward and down), all heeling with the
     /// boat), "chase" (behind and above, level), "chart" (straight down, north up, 150 m across).
     /// Rendering only draws: it never moves anything the simulation reads.
     /// </summary>
     public static class ProtocolCameras
     {
-        public static readonly string[] Names = { "onboard", "chase", "chart" };
+        public static readonly string[] Names = { "onboard", "bow", "masthead", "chase", "chart" };
         static Camera s_cam;
 
         public static bool Available
@@ -102,32 +103,15 @@ namespace SailSim.Protocol
 
             Vector3 p = boat.Body.position;
             Quaternion q = boat.Body.rotation;
-            Vector3 fwd = q * Vector3.forward;
-            fwd.y = 0f;
-            fwd = fwd.sqrMagnitude > 1e-6f ? fwd.normalized : Vector3.forward;
-            switch (camera)
+            if (camera == "chart")
             {
-                case "onboard":
-                    s_cam.orthographic = false;
-                    s_cam.fieldOfView = 70f;
-                    s_cam.nearClipPlane = 0.1f;
-                    s_cam.transform.SetPositionAndRotation(p + q * new Vector3(0f, 1.9f, -2.3f), q * Quaternion.Euler(6f, 0f, 0f));
-                    break;
-                case "chase":
-                    s_cam.orthographic = false;
-                    s_cam.fieldOfView = 60f;
-                    s_cam.nearClipPlane = 0.3f;
-                    Vector3 eye = p - fwd * 14f + Vector3.up * 5f;
-                    s_cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(p + Vector3.up * 1.5f - eye, Vector3.up));
-                    break;
-                default:   // chart
-                    s_cam.orthographic = true;
-                    s_cam.orthographicSize = 75f;
-                    s_cam.nearClipPlane = 1f;
-                    s_cam.farClipPlane = 1000f;
-                    s_cam.transform.SetPositionAndRotation(new Vector3(p.x, 400f, p.z), Quaternion.Euler(90f, 0f, 0f));
-                    break;
+                s_cam.orthographic = true;
+                s_cam.orthographicSize = 75f;
+                s_cam.nearClipPlane = 1f;
+                s_cam.farClipPlane = 1000f;
+                s_cam.transform.SetPositionAndRotation(new Vector3(p.x, 400f, p.z), Quaternion.Euler(90f, 0f, 0f));
             }
+            else BoatCameras.Apply(s_cam, camera, p, q);   // onboard, chase (poses shared with the video recorder)
             Texture2D tex = env.CaptureFrame(width, height, s_cam);
             if (tex == null) return null;
             return png ? tex.EncodeToPNG() : tex.EncodeToJPG(90);

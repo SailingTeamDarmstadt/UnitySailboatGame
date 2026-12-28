@@ -60,6 +60,8 @@ namespace SailSim
 
         public bool decorations = true;
         public int maxTrees = 150;
+        public int maxLookTrees = 1500;     // trees of the non-classic islands (their own budget; clumps of 3-8)
+        int _lookTreesLeft;
 
         /// <summary>
         /// Hand-placed islands. When non-empty they replace the random layout from <see cref="settings"/>
@@ -78,15 +80,46 @@ namespace SailSim
             public float noiseScale, nox, noz;             // hill noise
             public int noiseSeed;
             public float stretch;       // >= 1, island is 'stretch' times longer along (ux, uz)
+            public float warp;          // m: how far noise moves a point before the shape is evaluated (0 = none)
+            public float warpScale;     // m: size of the warp's features
             public float ux, uz;        // unit long axis in world x/z
             public bool trees;
             public string name;
+            public float bound;         // world distance from the centre beyond which the island is surely -seabed (exact early-out)
+
+            // ---- the look of a non-classic island (kind != Classic; see SetupLook)
+            public IslandKind kind;
+            public float cliff;         // 0 beaches .. 1 cliffs at the waterline
+            public bool cliffVar;       // Mixed: cliffs and beaches alternate along the coast, stretches of about mixScale m
+            public float mixScale;
+            public float beachW, beachTop;   // m inland the beach reaches, and the height it rises to
+            public float cliffW, cliffH;     // m: width of the cliff face and its height (Stack: cliffH is a share of the height)
+            public float duneH;              // m: dune ridge behind the beach
+            public float jag, jagScale;      // coves: the coast pulled in by up to jag x radius, features of about jagScale m
+            public float rough, roughScale;  // m: ridged bumps on rock, their size
+            public float spire;              // (unused since round 2)
+            public int facets;               // Stack: flat sides (joint planes): the plan is an inscribed polygon of this many sides
+            public float facetAmt, facetPhase;
+            public int tiers;                // Stack: 1-3 walls, ledges between
+            public float f0, f1, u1, u2;     // Stack: tier heights (share of the height) and where they start (share of the radius inland)
+            public float tilt, tiltAng;      // Stack: the crown slopes by up to tilt x height towards tiltAng
+            public float gully;              // Rocky / Mixed: notches and gullies cut down from the cliff top
+            // ---- rough rock (round 3): walls built of thin bands, each set back by its own blocky noise
+            public int bands;                // how many bands a stack wall (or a cliff face) is made of
+            public float[] bandH;            // share of the height each band adds (sum 1)
+            public float[] bandP;            // m each band is set back from the waterline (grows with height: taper, ledges)
+            public float recAmp, recScale;   // m: how far blocks recess (only ever inwards), and their size
+            public float buttAmp, buttScale; // Rocky / Mixed: m of buttresses and bays along a cliff (recess, inwards only)
+            public float spike;              // Stack: share of the height in jagged pinnacles on the crown
+            public float sandTop, veg, vegPatch, vegSlope, rockSlope0, rockSlope1, treeDensity;
+            public Color rockA, rockB, sandDry, sandWet, grassA, grassB, bare, seabedLook, treeA, treeB;
         }
 
         const float CoastAmpMax = 0.28f;   // sum of the harmonic amplitudes' upper bound
         const float ShallowFrac = 0.25f;   // fraction of 'shelf' within which depth is < ~3 m (conservative)
 
         Island[] _islands = new Island[0];
+        bool _anyLook;          // some island is not classic
         float _seabed = 25f;
         Material _mat;
         readonly List<Mesh> _meshes = new List<Mesh>();
@@ -177,6 +210,27 @@ namespace SailSim
             return best;
         }
 
+        /// <summary>
+        /// The surface one island's mesh and collider are built from. A classic island's: the highest of the classic
+        /// islands (with only classic islands, <see cref="Height"/> itself, as it always was). Any other island's: its
+        /// own height alone. Drawn with the depth test (and collided with) together, the meshes give the highest of
+        /// them all, which is <see cref="Height"/>; a coarse mesh never samples a small steep neighbour (a sea stack)
+        /// and pokes out round it.
+        /// </summary>
+        float MeshHeight(int index, float x, float z)
+        {
+            if (_islands[index].kind != IslandKind.Classic) return IslandHeight(ref _islands[index], x, z, _seabed);
+            if (!_anyLook) return Height(x, z);
+            float best = -_seabed;
+            for (int i = 0; i < _islands.Length; i++)
+            {
+                if (_islands[i].kind != IslandKind.Classic) continue;
+                float h = IslandHeight(ref _islands[i], x, z, _seabed);
+                if (h > best) best = h;
+            }
+            return best;
+        }
+
         // ------------------------------------------------------------------ height function
 
         static float S(float a, float b, float x)
@@ -186,6 +240,27 @@ namespace SailSim
             if (t <= 0f) return 0f;
             if (t >= 1f) return 1f;
             return t * t * (3f - 2f * t);
+        }
+
+        /// <summary>
+        /// Blocky noise in [0, 1]: value noise sharpened into plateaus with steep steps between (joint-bounded blocks), two
+        /// sizes. Used to set rock back from a wall line by up to the recess amplitude.
+        /// </summary>
+        static float Blocky(float x, float z, int seed)
+        {
+            float a = ValueNoise(x, z, seed);
+            float b = ValueNoise(x * 2.37f + 5.1f, z * 2.37f - 3.7f, seed + 101);
+            a = a * a * (3f - 2f * a); a = a * a * (3f - 2f * a);
+            b = b * b * (3f - 2f * b);
+            return 0.65f * a + 0.35f * b;
+        }
+
+        /// <summary>2x - x^2 on [0, 1] (0 below, 1 above): steepest at the foot, like a sea cliff.</summary>
+        static float Rise(float x)
+        {
+            if (x <= 0f) return 0f;
+            if (x >= 1f) return 1f;
+            return x * (2f - x);
         }
 
         static float Hash01(int xi, int zi, int seed)
@@ -230,6 +305,19 @@ namespace SailSim
         {
             float dx = px - s.cx;
             float dz = pz - s.cz;
+            // surely outside (the warp moves a point by at most 1.84 x warp): the same answer as the full sum, sooner
+            if (dx * dx + dz * dz >= s.bound * s.bound) return -seabed;
+            if (s.kind != IslandKind.Classic) return LookHeight(ref s, px, pz, seabed);
+            if (s.warp > 0f)
+            {
+                // bend the island: evaluate its shape at a point moved by smooth noise (two octaves), so the coast gets
+                // hooks, inlets and irregular bays instead of the harmonics' star shape
+                float wx = dx / s.warpScale + s.nox, wz = dz / s.warpScale + s.noz;
+                float ox = ValueNoise(wx, wz, s.noiseSeed + 7) - 0.5f + 0.3f * (ValueNoise(wx * 2.1f + 3.1f, wz * 2.1f - 1.7f, s.noiseSeed + 9) - 0.5f);
+                float oz = ValueNoise(wx + 17.3f, wz - 9.1f, s.noiseSeed + 8) - 0.5f + 0.3f * (ValueNoise(wx * 2.1f - 7.9f, wz * 2.1f + 4.4f, s.noiseSeed + 10) - 0.5f);
+                dx += 2f * s.warp * ox;
+                dz += 2f * s.warp * oz;
+            }
             // Work in island space: across the long axis unchanged, along it compressed by 'stretch'.
             float along = (dx * s.ux + dz * s.uz) / s.stretch;
             float across = dx * s.uz - dz * s.ux;
@@ -243,6 +331,7 @@ namespace SailSim
                 + s.a3 * Mathf.Sin(3f * ang + s.p3)
                 + s.a5 * Mathf.Sin(5f * ang + s.p5)
                 + s.a7 * Mathf.Sin(7f * ang + s.p7));
+            r = Mathf.Max(r, 0.1f * s.radius);      // very ragged coasts (roughness > 1) never close up
 
             if (d >= r)
             {
@@ -266,6 +355,174 @@ namespace SailSim
             return s.height * (baseH + hills);
         }
 
+
+        /// <summary>
+        /// Height of a non-classic island (see <see cref="IslandKind"/>). The same frame as the classic one (warp, stretch,
+        /// coastline harmonics), then coves cut into the coast (only ever inwards, so the island stays inside the footprint
+        /// the map generator planned for), and a profile across the coast measured in metres inland (e = r - d):
+        ///   beach:  beachTop * smoothstep(0, beachW, e), a dune ridge behind it
+        ///   cliff:  cliffH * (2x - x^2), x = e / cliffW (steepest at the waterline)
+        ///   blended by 'cliff' (Mixed: alternating along the coast), then hills inland to the island's height,
+        ///   ridged bumps on rock. Under water the seabed drops away as smoothstep (beaches) or 2x - x^2 (cliffs).
+        ///   Stack: near-vertical walls (cliffH share of the height) and a jagged crown of ridged noise.
+        /// </summary>
+        static float LookHeight(ref Island s, float px, float pz, float seabed)
+        {
+            float dx = px - s.cx;
+            float dz = pz - s.cz;
+            if (s.warp > 0f)
+            {
+                float wx = dx / s.warpScale + s.nox, wz = dz / s.warpScale + s.noz;
+                float ox = ValueNoise(wx, wz, s.noiseSeed + 7) - 0.5f + 0.3f * (ValueNoise(wx * 2.1f + 3.1f, wz * 2.1f - 1.7f, s.noiseSeed + 9) - 0.5f);
+                float oz = ValueNoise(wx + 17.3f, wz - 9.1f, s.noiseSeed + 8) - 0.5f + 0.3f * (ValueNoise(wx * 2.1f - 7.9f, wz * 2.1f + 4.4f, s.noiseSeed + 10) - 0.5f);
+                dx += 2f * s.warp * ox;
+                dz += 2f * s.warp * oz;
+            }
+            float along = (dx * s.ux + dz * s.uz) / s.stretch;
+            float across = dx * s.uz - dz * s.ux;
+            float d2 = along * along + across * across;
+            if (d2 >= s.reach * s.reach) return -seabed;
+
+            float d = Mathf.Sqrt(d2);
+            float ang = Mathf.Atan2(along, across);
+            float r = s.radius * (1f
+                + s.a2 * Mathf.Sin(2f * ang + s.p2)
+                + s.a3 * Mathf.Sin(3f * ang + s.p3)
+                + s.a5 * Mathf.Sin(5f * ang + s.p5)
+                + s.a7 * Mathf.Sin(7f * ang + s.p7));
+            r = Mathf.Max(r, 0.1f * s.radius);
+            float ca = Mathf.Cos(ang), sa = Mathf.Sin(ang);
+            if (s.facets >= 3)
+            {
+                // flat faces: the coast pulled in to a polygon inside the circle (only ever inwards)
+                float seg = 2f * Mathf.PI / s.facets;
+                float th = Mathf.Repeat(ang + s.facetPhase, seg) - 0.5f * seg;
+                float poly = Mathf.Cos(0.5f * seg) / Mathf.Cos(th);
+                r *= 1f - s.facetAmt * (1f - poly);
+            }
+            if (s.jag > 0f)
+            {
+                // noise round a circle (no seam at +-180 deg)
+                float jx = ca * s.radius / s.jagScale + s.nox, jz = sa * s.radius / s.jagScale + s.noz;
+                float n = 0.6f * ValueNoise(jx, jz, s.noiseSeed + 21) + 0.4f * ValueNoise(jx * 2.7f + 5.3f, jz * 2.7f - 2.1f, s.noiseSeed + 22);
+                r *= 1f - s.jag * n;
+            }
+            float c = s.cliff;
+            if (s.cliffVar)
+            {
+                float mx = ca * s.radius / s.mixScale + s.noz, mz = sa * s.radius / s.mixScale + s.nox;
+                c = S(0.4f, 0.6f, ValueNoise(mx, mz, s.noiseSeed + 23));
+            }
+
+            float e = r - d;
+            if (s.bands > 0)
+            {
+                // the waterline itself is broken into blocks and notches (pulled inwards only)
+                e -= s.recAmp * Blocky(px / s.recScale + s.nox, pz / s.recScale + s.noz, s.noiseSeed + 40);
+                if (s.buttAmp > 0f)
+                {
+                    // buttresses and bays through the whole face: ridged noise, sharp ribs standing out between hollows
+                    float bn = 1f - Mathf.Abs(2f * ValueNoise(px / s.buttScale + s.noz, pz / s.buttScale + s.nox, s.noiseSeed + 47) - 1f);
+                    e -= s.buttAmp * (1f - bn * bn);
+                }
+            }
+            if (e <= 0f)
+            {
+                float x = -e / s.shelf;
+                if (x >= 1f) return -seabed;
+                float sm = x * x * (3f - 2f * x);
+                float rise = x * (2f - x);
+                return -seabed * (sm + (rise - sm) * c);
+            }
+
+            if (s.kind == IslandKind.Stack)
+            {
+                // the wall is a stack of thin bands; each band starts further in (taper and ledges) and is set back by its
+                // own blocky noise, so every height of the wall has its own jagged line: blocks jut and recess, steps,
+                // notches, slanted faces. On top, a crown sloping like a tilted bed, broken into pinnacles.
+                float hs = 0f;
+                for (int k = 0; k < s.bands; k++)
+                {
+                    float rec = k == 0 ? 0f : s.recAmp * Blocky(px / s.recScale + s.nox + 7.3f * k, pz / s.recScale + s.noz - 4.1f * k, s.noiseSeed + 40 + 3 * k);
+                    hs += s.bandH[k] * Rise((e - s.bandP[k] - rec) / s.cliffW);
+                }
+                float tx = (across * Mathf.Cos(s.tiltAng) + along * Mathf.Sin(s.tiltAng)) / s.radius;
+                float plane = 1f - s.tilt * Mathf.Clamp01(0.5f + 0.5f * tx);
+                float nx = px / s.roughScale + s.nox, nz = pz / s.roughScale + s.noz;
+                float rn = 1f - Mathf.Abs(2f * ValueNoise(nx, nz, s.noiseSeed + 31) - 1f);
+                float rn2 = 1f - Mathf.Abs(2f * ValueNoise(nx * 2.6f + 1.7f, nz * 2.6f - 6.3f, s.noiseSeed + 32) - 1f);
+                float pin = rn * rn * rn * (0.6f + 0.4f * rn2);
+                float crown = S(0.6f, 0.95f, hs);
+                return s.height * hs * plane * (1f - s.spike + s.spike * (0.35f + 0.65f * pin) * crown + s.spike * (1f - crown));
+            }
+
+            float bw = s.beachW, bt = s.beachTop;
+            float hb = bt * S(0f, bw, e);
+            if (s.duneH > 0f)
+            {
+                float dn = 0.6f + 0.8f * ValueNoise(ca * s.radius / 25f + s.nox, sa * s.radius / 25f + s.noz, s.noiseSeed + 24);
+                hb += s.duneH * dn * S(0.55f * bw, bw + 2f, e) * (1f - 0.6f * S(bw + 5f, bw + 16f, e));
+            }
+            float xc = e / s.cliffW;
+            // the cliff is higher on some stretches of coast than others
+            float cn = ValueNoise(ca * s.radius / 30f + s.noz, sa * s.radius / 30f + s.nox, s.noiseSeed + 25);
+            float cliffTop = s.cliffH * (s.bands > 0 ? 0.3f + 1.4f * cn : 0.5f + cn);
+            if (s.gully > 0f)
+            {
+                // notches and gullies down from the cliff top (ridged noise round the coast, a few metres wide)
+                float gx = ca * s.radius / 9f + s.noz, gz = sa * s.radius / 9f + s.nox;
+                float gn = 1f - Mathf.Abs(2f * ValueNoise(gx, gz, s.noiseSeed + 26) - 1f);
+                cliffTop *= 1f - s.gully * gn * gn * gn;
+            }
+            float hc;
+            if (s.bands > 0)
+            {
+                hc = 0f;
+                for (int k = 0; k < s.bands; k++)
+                {
+                    float rec = k == 0 ? 0f : s.recAmp * Blocky(px / s.recScale + s.nox + 7.3f * k, pz / s.recScale + s.noz - 4.1f * k, s.noiseSeed + 40 + 3 * k);
+                    hc += s.bandH[k] * Rise((e - s.bandP[k] - rec) / s.cliffW);
+                }
+                hc *= cliffTop;
+            }
+            else hc = cliffTop * (xc >= 1f ? 1f : xc * (2f - xc));
+            float zone = bw + (s.cliffW - bw) * c;
+            float topH = bt + (cliffTop - bt) * c;
+            float h0 = hb + (hc - hb) * c;
+            float v = Mathf.Clamp01((e - zone) / Mathf.Max(2f, r - zone));
+            float rest = Mathf.Max(0f, s.height - topH);
+            float hills = 0f;
+            if (v > 0f)
+            {
+                float nxx = dx / s.noiseScale + s.nox;
+                float nzz = dz / s.noiseScale + s.noz;
+                float n = 0.65f * ValueNoise(nxx, nzz, s.noiseSeed)
+                        + 0.35f * ValueNoise(nxx * 2.3f + 11.7f, nzz * 2.3f - 5.3f, s.noiseSeed + 1);
+                float hn = n * n;
+                if (c > 0f)
+                {
+                    // rock: knobbly ridged hills, crags
+                    float rx = nxx * 1.7f + 3.3f, rz = nzz * 1.7f - 8.1f;
+                    float r1 = 1f - Mathf.Abs(2f * ValueNoise(rx, rz, s.noiseSeed + 2) - 1f);
+                    float r2 = 1f - Mathf.Abs(2f * ValueNoise(rx * 2.2f + 1.9f, rz * 2.2f + 4.7f, s.noiseSeed + 3) - 1f);
+                    float rg = 0.7f * r1 * r1 + 0.3f * r2 * r2;
+                    hn += (rg - hn) * c;
+                }
+                hills = c > 0.5f && s.bands > 0
+                    ? rest * (0.3f * v * (2f - v) + 0.7f * hn * S(0.03f, 0.35f, v))       // rock: knolls and notches, a broken skyline
+                    : rest * (0.5f * v * (2f - v) + 0.5f * hn * S(0.05f, 0.5f, v));
+            }
+            float bumps = 0f;
+            if (s.rough > 0f)
+            {
+                float rx = px / s.roughScale + s.noz, rz = pz / s.roughScale + s.nox;
+                float rn = 1f - Mathf.Abs(2f * ValueNoise(rx, rz, s.noiseSeed + 34) - 1f);
+                float rn2 = 1f - Mathf.Abs(2f * ValueNoise(rx * 2.4f - 1.3f, rz * 2.4f + 6.1f, s.noiseSeed + 35) - 1f);
+                bumps = s.rough * (0.65f * rn * rn + 0.35f * rn2 * rn2) * S(0f, 3f, e) * (0.4f + 0.6f * c);
+            }
+            return h0 + hills + bumps;
+        }
+
         // ------------------------------------------------------------------ build
 
         public void Rebuild()
@@ -275,10 +532,13 @@ namespace SailSim
 
             _seabed = Mathf.Max(1f, settings.seabedDepth);
             GenerateLayout();
+            _anyLook = false;
+            for (int i = 0; i < _islands.Length; i++) _anyLook |= _islands[i].kind != IslandKind.Classic;
             EnsureMaterial();
             UpdateMaterial();
 
             int treesLeft = Mathf.Max(0, maxTrees);
+            _lookTreesLeft = Mathf.Max(0, maxLookTrees);
             for (int i = 0; i < _islands.Length; i++)
                 BuildIsland(i, ref treesLeft);
             BakeSeabed();
@@ -479,6 +739,7 @@ namespace SailSim
                 isl.uz = 1f;
                 isl.trees = true;
                 isl.name = "Island " + placed.Count;
+                isl.bound = Bound(isl);
                 placed.Add(isl);
             }
             _islands = placed.ToArray();
@@ -486,7 +747,47 @@ namespace SailSim
 
         void GenerateAuthoredLayout()
         {
+            _islands = AuthoredLayout(authored);
+        }
+
+        /// <summary>
+        /// The terrain of a set of hand-placed islands without building anything (map generation, tests):
+        /// the same height function the built islands, their colliders and <see cref="GetWaterDepth"/> use.
+        /// </summary>
+        public sealed class Field
+        {
+            readonly Island[] _fieldIslands;
+            readonly float _fieldSeabed;
+
+            public Field(IslandSpec[] specs, float seabedDepth)
+            {
+                _fieldIslands = AuthoredLayout(specs);
+                _fieldSeabed = Mathf.Max(1f, seabedDepth);
+            }
+
+            public float Height(float x, float z)
+            {
+                float best = -_fieldSeabed;
+                for (int i = 0; i < _fieldIslands.Length; i++)
+                {
+                    float h = IslandHeight(ref _fieldIslands[i], x, z, _fieldSeabed);
+                    if (h > best) best = h;
+                }
+                return best;
+            }
+
+            /// <summary>Water depth at (x, z), 0 on land.</summary>
+            public float Depth(float x, float z)
+            {
+                float h = Height(x, z);
+                return h < 0f ? -h : 0f;
+            }
+        }
+
+        static Island[] AuthoredLayout(IslandSpec[] authored)
+        {
             List<Island> list = new List<Island>();
+            if (authored == null) return list.ToArray();
             for (int i = 0; i < authored.Length; i++)
             {
                 IslandSpec sp = authored[i];
@@ -500,29 +801,264 @@ namespace SailSim
                 isl.radius = R;
                 isl.height = Mathf.Max(0.5f, sp.height);
                 isl.shelf = (60f + 0.8f * R) * Mathf.Max(0.2f, sp.shelfScale);
-                float rough = Mathf.Clamp01(sp.roughness);
-                isl.a2 = 0.10f * rough * sr.Range(0.6f, 1f);
-                isl.a3 = 0.08f * rough * sr.Range(0.6f, 1f);
-                isl.a5 = 0.06f * rough * sr.Range(0.6f, 1f);
-                isl.a7 = 0.04f * rough * sr.Range(0.6f, 1f);
+                // up to 1 as before; beyond (up to 3) the low harmonics grow most: bays and headlands, not spikes
+                float rough = Mathf.Clamp(sp.roughness, 0f, 3f);
+                float lo = Mathf.Min(rough, 1f), extra = rough - lo;
+                isl.a2 = (0.10f * lo + 0.14f * extra) * sr.Range(0.6f, 1f);
+                isl.a3 = (0.08f * lo + 0.10f * extra) * sr.Range(0.6f, 1f);
+                isl.a5 = (0.06f * lo + 0.03f * extra) * sr.Range(0.6f, 1f);
+                isl.a7 = (0.04f * lo + 0.01f * extra) * sr.Range(0.6f, 1f);
                 float tau = Mathf.PI * 2f;
                 isl.p2 = sr.Next01() * tau;
                 isl.p3 = sr.Next01() * tau;
                 isl.p5 = sr.Next01() * tau;
                 isl.p7 = sr.Next01() * tau;
-                isl.reach = R * (1f + CoastAmpMax) + isl.shelf;
+                isl.reach = R * (1f + Mathf.Max(CoastAmpMax, isl.a2 + isl.a3 + isl.a5 + isl.a7)) + isl.shelf;
                 isl.noiseScale = Mathf.Max(8f, R * 0.55f);
                 isl.nox = sr.Range(0f, 200f);
                 isl.noz = sr.Range(0f, 200f);
                 isl.noiseSeed = (int)(sr.NextU() & 0xFFFFu);
                 isl.stretch = Mathf.Max(1f, sp.stretch);
+                if (sp.warp > 0f)
+                {
+                    isl.warp = Mathf.Clamp01(sp.warp) * 1.1f * R;          // a point moves up to 1.3 x this (two octaves)
+                    isl.warpScale = Mathf.Max(12f, 1.1f * R);               // features about the island's size: bends, not fringes
+                    isl.reach += 1.3f * isl.warp;
+                }
                 float a = sp.axisDeg * Mathf.Deg2Rad;
                 isl.ux = Mathf.Sin(a);
                 isl.uz = Mathf.Cos(a);
                 isl.trees = sp.trees;
+                isl.kind = sp.kind;
+                if (isl.kind != IslandKind.Classic) SetupLook(ref isl, sp, i);
+                isl.bound = Bound(isl);
                 list.Add(isl);
             }
-            _islands = list.ToArray();
+            return list.ToArray();
+        }
+
+        static float Bound(Island isl)
+        {
+            return isl.reach * Mathf.Max(1f, isl.stretch) + 1.84f * isl.warp + 1f;
+        }
+
+        // natural landscape colours only (nothing a buoy could be taken for): greys, browns, pale sands, muted greens
+        static readonly Color[] RockTones =
+        {
+            new Color(0.58f, 0.57f, 0.55f), new Color(0.48f, 0.47f, 0.46f), new Color(0.41f, 0.41f, 0.42f),
+            new Color(0.50f, 0.45f, 0.39f), new Color(0.43f, 0.45f, 0.47f), new Color(0.55f, 0.50f, 0.43f),
+        };
+        static readonly Color[] SandTones =
+        {
+            new Color(0.87f, 0.80f, 0.62f), new Color(0.88f, 0.85f, 0.76f), new Color(0.91f, 0.89f, 0.82f),
+            new Color(0.79f, 0.74f, 0.63f), new Color(0.84f, 0.77f, 0.63f),
+        };
+        static readonly Color[] GreenTones =
+        {
+            new Color(0.27f, 0.40f, 0.18f), new Color(0.21f, 0.32f, 0.15f), new Color(0.33f, 0.40f, 0.21f),
+            new Color(0.38f, 0.42f, 0.26f), new Color(0.24f, 0.36f, 0.21f),
+        };
+        static readonly Color[] ScrubTones =
+        {
+            new Color(0.43f, 0.43f, 0.29f), new Color(0.37f, 0.40f, 0.26f), new Color(0.48f, 0.46f, 0.33f), new Color(0.41f, 0.38f, 0.28f),
+        };
+        static readonly Color[] EarthTones =
+        {
+            new Color(0.42f, 0.38f, 0.29f), new Color(0.47f, 0.43f, 0.34f), new Color(0.39f, 0.36f, 0.30f),
+        };
+
+        static Color Pick(ref SmallRng r, Color[] cs)
+        {
+            return cs[Mathf.Min(cs.Length - 1, (int)(r.Next01() * cs.Length))];
+        }
+
+        /// <summary>A colour a little lighter or darker, a little warmer or cooler.</summary>
+        static Color Jit(ref SmallRng r, Color c, float amount)
+        {
+            float v = r.Range(1f - amount, 1f + amount);
+            float t = r.Range(-0.5f, 0.5f) * amount;
+            return new Color(Mathf.Clamp01(c.r * v * (1f + t)), Mathf.Clamp01(c.g * v), Mathf.Clamp01(c.b * v * (1f - t)), 1f);
+        }
+
+        static Color Scale(Color c, float k) { return new Color(c.r * k, c.g * k, c.b * k, 1f); }
+
+        /// <summary>Bands of a rough cliff face (Rocky, Mixed): n steps, set back pMin..pMax m each.</summary>
+        static void SetupBands(ref Island isl, ref SmallRng sh, int n, float pMin, float pMax)
+        {
+            isl.bands = n;
+            isl.bandH = new float[n];
+            isl.bandP = new float[n];
+            float sum = 0f;
+            for (int k = 0; k < n; k++) { isl.bandH[k] = sh.Range(0.5f, 1.5f); sum += isl.bandH[k]; }
+            float pos = 0f;
+            for (int k = 0; k < n; k++)
+            {
+                isl.bandH[k] /= sum;
+                isl.bandP[k] = pos;
+                pos += sh.Range(pMin, pMax);
+            }
+        }
+
+        /// <summary>
+        /// Landform and colours of a non-classic island. Colours come from the look seed (the pieces of one island share
+        /// it), the shape from the island's own seed; neither draws from the streams the classic values come from.
+        /// The shelf only ever gets narrower, and the coast only moves inwards, so the island stays inside the
+        /// footprint the generator planned (BlockRadius).
+        /// </summary>
+        static void SetupLook(ref Island isl, IslandSpec sp, int index)
+        {
+            SmallRng pal = new SmallRng(MixSeed(sp.lookSeed != 0 ? sp.lookSeed : sp.seed, 9001));
+            SmallRng sh = new SmallRng(MixSeed(sp.seed, 9100 + index));
+            float R = isl.radius, H = isl.height;
+
+            Color rock = Jit(ref pal, Pick(ref pal, RockTones), 0.08f);
+            Color sand = Jit(ref pal, Pick(ref pal, SandTones), 0.04f);
+            Color green = Jit(ref pal, Pick(ref pal, GreenTones), 0.08f);
+            Color scrub = Jit(ref pal, Pick(ref pal, ScrubTones), 0.06f);
+            Color earth = Jit(ref pal, Pick(ref pal, EarthTones), 0.06f);
+            isl.rockA = rock;
+            isl.rockB = Jit(ref pal, Scale(rock, pal.Range(0.78f, 0.9f)), 0.04f);
+            isl.sandDry = sand;
+            isl.sandWet = Scale(sand, pal.Range(0.58f, 0.68f));
+            isl.grassA = green;
+            isl.grassB = Color.Lerp(Scale(green, pal.Range(0.72f, 0.85f)), scrub, pal.Range(0f, 0.4f));
+            isl.bare = earth;
+            isl.seabedLook = new Color(0.52f, 0.47f, 0.34f);
+            isl.treeA = Scale(Color.Lerp(green, new Color(0.13f, 0.24f, 0.14f), pal.Range(0.5f, 0.8f)), pal.Range(0.9f, 1.1f));
+            isl.treeB = Scale(green, pal.Range(0.8f, 1f));
+
+            float shelfK = 1f;
+            isl.jagScale = 12f;
+            isl.roughScale = 7f;
+            isl.mixScale = 60f;
+            isl.spire = 1f;
+            switch (isl.kind)
+            {
+                case IslandKind.Sandy:
+                    isl.cliff = 0f;
+                    isl.beachW = sh.Range(10f, 26f);
+                    isl.beachTop = sh.Range(1.0f, 1.6f);
+                    isl.duneH = sh.Next01() < 0.6f ? sh.Range(0.8f, 2.4f) : sh.Range(0.2f, 0.8f);
+                    isl.cliffW = 6f; isl.cliffH = 2f;
+                    isl.sandTop = isl.beachTop * sh.Range(0.5f, 0.85f);
+                    isl.veg = sh.Range(0.6f, 1f); isl.vegPatch = sh.Range(0.2f, 0.5f); isl.vegSlope = 0.4f;
+                    isl.rockSlope0 = 0.3f; isl.rockSlope1 = 0.45f;
+                    isl.treeDensity = sh.Next01() < 0.3f ? 0.12f : 0f;   // now and then a few pines
+                    isl.grassA = scrub;
+                    isl.grassB = Color.Lerp(scrub, green, pal.Range(0.1f, 0.45f));
+                    isl.bare = Scale(sand, 0.95f);
+                    isl.seabedLook = Color.Lerp(new Color(0.52f, 0.47f, 0.34f), Scale(sand, 0.8f), 0.6f);
+                    break;
+                case IslandKind.Rocky:
+                    isl.cliff = sh.Range(0.75f, 1f);
+                    isl.beachW = sh.Range(1.5f, 4f); isl.beachTop = 0.8f;
+                    isl.cliffW = sh.Range(2.5f, 6f);
+                    isl.cliffH = Mathf.Clamp(H * sh.Range(0.3f, 0.65f), 3f, 25f);
+                    isl.jag = sh.Range(0.06f, 0.16f); isl.jagScale = sh.Range(8f, 18f);
+                    isl.rough = Mathf.Clamp(H * 0.12f, 1f, 5f); isl.roughScale = sh.Range(9f, 18f);
+                    isl.gully = sh.Range(0.4f, 0.7f);
+                    isl.cliffW = sh.Range(1f, 2.5f);
+                    SetupBands(ref isl, ref sh, 4 + (int)(sh.Next01() * 3f), 0.8f, 4f);
+                    isl.recScale = sh.Range(2.5f, 6f);
+                    isl.recAmp = Mathf.Clamp(H * 0.15f, 1.5f, 5f);
+                    isl.buttScale = sh.Range(7f, 14f);
+                    isl.buttAmp = Mathf.Min(Mathf.Clamp(H * 0.25f, 3f, 10f), R * 0.15f);
+                    shelfK = 0.5f;
+                    isl.sandTop = -0.6f;
+                    isl.veg = sh.Range(0.5f, 0.9f); isl.vegPatch = sh.Range(0.3f, 0.55f); isl.vegSlope = 0.2f;
+                    isl.rockSlope0 = 0.05f; isl.rockSlope1 = 0.14f;
+                    isl.treeDensity = sh.Range(0.1f, 0.35f);
+                    isl.grassB = Color.Lerp(isl.grassB, scrub, 0.5f);
+                    isl.bare = Color.Lerp(rock, earth, pal.Range(0f, 0.3f));
+                    isl.seabedLook = new Color(0.38f, 0.37f, 0.33f);
+                    break;
+                case IslandKind.Mixed:
+                    isl.cliffVar = true; isl.cliff = 0.5f;
+                    isl.mixScale = sh.Range(35f, 90f);
+                    isl.beachW = sh.Range(6f, 16f); isl.beachTop = sh.Range(1.0f, 1.5f);
+                    isl.cliffW = sh.Range(3f, 6f);
+                    isl.cliffH = Mathf.Clamp(H * sh.Range(0.25f, 0.5f), 3f, 18f);
+                    isl.jag = sh.Range(0.03f, 0.1f); isl.jagScale = 14f;
+                    isl.rough = Mathf.Clamp(H * 0.08f, 0.8f, 3.5f); isl.roughScale = sh.Range(9f, 16f);
+                    isl.gully = sh.Range(0.25f, 0.5f);
+                    isl.cliffW = sh.Range(1.5f, 3f);
+                    SetupBands(ref isl, ref sh, 3, 0.8f, 3f);
+                    isl.recScale = sh.Range(2f, 5f);
+                    isl.recAmp = Mathf.Clamp(H * 0.07f, 0.8f, 2f);
+                    isl.buttScale = sh.Range(7f, 14f);
+                    isl.buttAmp = Mathf.Min(Mathf.Clamp(H * 0.15f, 2f, 6f), R * 0.1f);
+                    shelfK = 0.8f;
+                    isl.sandTop = isl.beachTop + 0.5f;
+                    isl.veg = 0.95f; isl.vegPatch = sh.Range(0.05f, 0.3f); isl.vegSlope = 0.3f;
+                    isl.rockSlope0 = 0.09f; isl.rockSlope1 = 0.2f;
+                    isl.treeDensity = sh.Range(0.4f, 0.8f);
+                    isl.seabedLook = new Color(0.48f, 0.45f, 0.36f);
+                    break;
+                case IslandKind.Stack:
+                {
+                    bool low = H < 4f;
+                    isl.cliff = 1f;
+                    // near-vertical walls mostly; now and then sloping sides; low skerries are rounded slabs
+                    isl.cliffW = low ? sh.Range(1.5f, 3f) : (sh.Next01() < 0.25f ? sh.Range(2f, 4f) : sh.Range(0.4f, 1.2f));
+                    isl.tilt = low ? sh.Range(0.15f, 0.5f) : sh.Range(0.05f, 0.45f);
+                    isl.tiltAng = sh.Range(0f, 2f * Mathf.PI);
+                    isl.spike = low ? sh.Range(0.1f, 0.25f) : sh.Range(0.15f, 0.45f);
+                    // bands: thin steps up the wall, each set back further (a spire tapers a lot, a block little)
+                    isl.bands = low ? 3 : 5 + (int)(sh.Next01() * 3f);
+                    isl.bandH = new float[isl.bands];
+                    isl.bandP = new float[isl.bands];
+                    float taper = low ? sh.Range(0.3f, 0.6f) * R : sh.Range(0.15f, 0.7f) * R;
+                    float sumH = 0f;
+                    for (int k = 0; k < isl.bands; k++) { isl.bandH[k] = sh.Range(0.4f, 1.6f); sumH += isl.bandH[k]; }
+                    float pos = 0f;
+                    for (int k = 0; k < isl.bands; k++)
+                    {
+                        isl.bandH[k] /= sumH;
+                        isl.bandP[k] = pos;
+                        pos += taper / isl.bands * sh.Range(0.2f, 1.8f);    // narrow and wide ledges
+                    }
+                    isl.recScale = Mathf.Clamp(R * sh.Range(0.25f, 0.45f), 1.2f, 3.5f);
+                    isl.recAmp = Mathf.Clamp(R * sh.Range(0.12f, 0.25f), 0.6f, 2.5f);
+                    isl.facets = 5 + (int)(sh.Next01() * 4f);
+                    isl.facetPhase = sh.Range(0f, 2f * Mathf.PI);
+                    isl.facetAmt = sh.Range(0.2f, 0.7f);
+                    // a small rock may shrink only so far: its 3 m depth line must still cover a 4 m land-grid cell
+                    float polyMin = 1f - isl.facetAmt * (1f - Mathf.Cos(Mathf.PI / isl.facets));
+                    isl.jag = sh.Range(0.03f, 0.1f);
+                    float inner = R * polyMin * (1f - isl.jag) - isl.recAmp;
+                    if (inner < 3.1f)
+                    {
+                        isl.jag = 0f; isl.facetAmt *= 0.5f;
+                        polyMin = 1f - isl.facetAmt * (1f - Mathf.Cos(Mathf.PI / isl.facets));
+                        isl.recAmp = Mathf.Max(0.3f, Mathf.Min(isl.recAmp, R * polyMin - 3.1f));
+                    }
+                    isl.jagScale = Mathf.Clamp(R * 0.5f, 1.5f, 6f);
+                    isl.roughScale = Mathf.Clamp(R * 0.6f, 1.5f, 8f);
+                    shelfK = 0.4f;
+                    isl.sandTop = -2f;
+                    isl.veg = 0f; isl.vegPatch = 1f; isl.vegSlope = 0.2f;
+                    isl.rockSlope0 = 0f; isl.rockSlope1 = 0.02f;
+                    isl.treeDensity = 0f;
+                    isl.bare = rock;
+                    isl.seabedLook = new Color(0.38f, 0.37f, 0.33f);
+                    break;
+                }
+                default:   // Green
+                    isl.cliff = sh.Range(0f, 0.25f);
+                    isl.beachW = sh.Range(3f, 8f); isl.beachTop = sh.Range(0.9f, 1.5f);
+                    isl.cliffW = sh.Range(4f, 8f); isl.cliffH = sh.Range(2.5f, 6f);
+                    isl.jag = 0.04f;
+                    isl.rough = 0.4f;
+                    shelfK = 0.9f;
+                    isl.sandTop = isl.beachTop * sh.Range(0.6f, 1.1f);
+                    isl.veg = 1f; isl.vegPatch = sh.Range(0f, 0.15f); isl.vegSlope = 0.35f;
+                    isl.rockSlope0 = 0.16f; isl.rockSlope1 = 0.32f;
+                    isl.treeDensity = 1f;
+                    break;
+            }
+            float shelf = isl.shelf * shelfK;
+            isl.reach -= isl.shelf - shelf;
+            isl.shelf = shelf;
         }
 
         void BuildIsland(int index, ref int treesLeft)
@@ -534,8 +1070,19 @@ namespace SailSim
             go.transform.localPosition = new Vector3(isl.cx, 0f, isl.cz);
             _objects.Add(go);
 
+            // grid cells: finer for steep looks (a sea stack a few metres across needs cells well under a metre)
+            float visCell = 2.5f, colCell = 4f;
+            int visMax = 280;
+            if (isl.kind == IslandKind.Stack)
+            {
+                visCell = Mathf.Clamp(isl.radius / 12f, 0.3f, 0.6f);
+                colCell = Mathf.Clamp(isl.radius / 6f, 0.6f, 1.5f);
+                visMax = 300;
+            }
+            else if (isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed) { visCell = 1f; visMax = 320; }
+
             // visual mesh
-            Mesh vis = BuildGridMesh("IslandMesh_" + index, isl, 2.5f, 280, true, -_seabed + 0.05f);
+            Mesh vis = BuildGridMesh("IslandMesh_" + index, index, visCell, visMax, true, -_seabed + 0.05f);
             _meshes.Add(vis);
             MeshFilter mf = go.AddComponent<MeshFilter>();
             mf.sharedMesh = vis;
@@ -544,13 +1091,17 @@ namespace SailSim
             SetupRenderer(mr);
 
             // collider: coarser mesh from the same function, dropping flat deep seabed
-            Mesh col = BuildGridMesh("IslandCollider_" + index, isl, 4f, 160, false, Mathf.Max(-8f, -_seabed + 0.05f));
+            Mesh col = BuildGridMesh("IslandCollider_" + index, index, colCell, 160, false, Mathf.Max(-8f, -_seabed + 0.05f));
             _meshes.Add(col);
             MeshCollider mc = go.AddComponent<MeshCollider>();
             mc.convex = false;
             mc.sharedMesh = col;
 
-            if (decorations && isl.trees && treesLeft > 0)
+            if (isl.kind != IslandKind.Classic)
+            {
+                if (decorations) BuildLookDecor(index, go.transform, ref treesLeft);
+            }
+            else if (decorations && isl.trees && treesLeft > 0)
                 BuildTrees(index, go.transform, ref treesLeft);
         }
 
@@ -564,11 +1115,12 @@ namespace SailSim
 
         /// <summary>
         /// Grid mesh covering [centre - reach, centre + reach]; vertices are local to the island object,
-        /// heights come from the world-wide height function. Quads whose four corners are all
+        /// heights from <see cref="MeshHeight"/>. Quads whose four corners are all
         /// at or below skipBelow are omitted.
         /// </summary>
-        Mesh BuildGridMesh(string meshName, Island isl, float minCell, int maxCells, bool visual, float skipBelow)
+        Mesh BuildGridMesh(string meshName, int index, float minCell, int maxCells, bool visual, float skipBelow)
         {
+            Island isl = _islands[index];
             float half = isl.reach * isl.stretch;   // bounding square of the (rotated) footprint
             int cells = Mathf.Clamp(Mathf.CeilToInt(2f * half / minCell), 2, maxCells);
             float cell = 2f * half / cells;
@@ -581,13 +1133,16 @@ namespace SailSim
                 for (int j = 0; j < nv; j++)
                 {
                     float wz = isl.cz - half + j * cell;
-                    hts[i * nv + j] = Height(wx, wz);
+                    hts[i * nv + j] = MeshHeight(index, wx, wz);
                 }
             }
 
             Vector3[] verts = new Vector3[nv * nv];
             Vector3[] norms = visual ? new Vector3[nv * nv] : null;
             Color[] cols = visual ? new Color[nv * nv] : null;
+            // look meshes: the rock colour under every vertex, for the shader to paint steep faces with
+            List<Vector4> rockCols = visual && isl.kind != IslandKind.Classic ? new List<Vector4>(nv * nv) : null;
+            if (rockCols != null) for (int k = 0; k < nv * nv; k++) rockCols.Add(Vector4.zero);
 
             for (int i = 0; i < nv; i++)
             {
@@ -607,7 +1162,14 @@ namespace SailSim
                         float dhdz = (hts[i * nv + jp] - hts[i * nv + jm]) / ((jp - jm) * cell);
                         Vector3 n = new Vector3(-dhdx, 1f, -dhdz).normalized;
                         norms[idx] = n;
-                        cols[idx] = TerrainColor(h, n.y, isl.height, isl.cx + verts[idx].x, isl.cz + verts[idx].z);
+                        if (isl.kind != IslandKind.Classic)
+                        {
+                            Color rc;
+                            cols[idx] = LookColor(ref _islands[index], h, n.y, isl.cx + verts[idx].x, isl.cz + verts[idx].z, out rc);
+                            rockCols[idx] = new Vector4(rc.r, rc.g, rc.b, 1f);
+                        }
+                        else
+                            cols[idx] = TerrainColor(h, n.y, isl.height, isl.cx + verts[idx].x, isl.cz + verts[idx].z);
                     }
                 }
             }
@@ -637,6 +1199,7 @@ namespace SailSim
             {
                 m.normals = norms;
                 m.colors = cols;
+                if (rockCols != null) m.SetUVs(1, rockCols);
             }
             m.SetTriangles(tris, 0);
             m.RecalculateBounds();
@@ -668,6 +1231,62 @@ namespace SailSim
 
             float v = 0.9f + 0.2f * n;
             return new Color(c.r * v, c.g * v, c.b * v, 1f);
+        }
+
+        /// <summary>
+        /// Vertex alpha of a non-classic surface: always below 0.975 (the shader's look path; classic islands and trees
+        /// keep alpha 1 and render as before), lower the more of it is rock: alpha = 0.95 - 0.9 x rock.
+        /// </summary>
+        static float LookAlpha(float rock) { return 0.95f - 0.9f * Mathf.Clamp01(rock); }
+
+        /// <summary>Vegetation cover (0..1) of a non-classic island at a point: above the beach, on gentle slopes, in patches.</summary>
+        static float VegCover(ref Island L, float h, float slope, float wx, float wz)
+        {
+            if (L.veg <= 0f) return 0f;
+            float n = ValueNoise(wx * 0.07f, wz * 0.07f, 77);
+            float n2 = ValueNoise(wx * 0.021f + 31f, wz * 0.021f - 17f, 91);
+            float n3 = ValueNoise(wx * 0.23f - 4f, wz * 0.23f + 9f, 53);
+            return L.veg * S(L.sandTop + 0.3f + 0.8f * n, L.sandTop + 1.3f + 0.8f * n, h)
+                * (1f - S(0.5f * L.vegSlope, L.vegSlope, slope))
+                * S(L.vegPatch - 0.12f, L.vegPatch + 0.12f, 0.55f * n2 + 0.45f * n3);
+        }
+
+        /// <summary>
+        /// Vertex colour of a non-classic island: seabed, wet and dry sand, then above the beach bare ground (earth, sand
+        /// or rock) with vegetation in patches, rock on steep slopes (darker and wet at the waterline). Alpha below 1 asks
+        /// the shader for fine rock or sand detail (classic islands keep alpha 1: no detail, as before).
+        /// </summary>
+        static Color LookColor(ref Island L, float h, float ny, float wx, float wz, out Color rockCol)
+        {
+            float n = ValueNoise(wx * 0.07f, wz * 0.07f, 77);
+            float n2 = ValueNoise(wx * 0.021f + 31f, wz * 0.021f - 17f, 91);
+            float n3 = ValueNoise(wx * 0.23f - 4f, wz * 0.23f + 9f, 53);
+            float slope = 1f - ny;
+
+            Color seabed = new Color(0.30f, 0.27f, 0.20f);
+            Color c = Color.Lerp(seabed, L.seabedLook, S(-10f, -1.5f, h));
+            c = Color.Lerp(c, L.sandWet, S(-0.6f, 0.1f, h));
+            c = Color.Lerp(c, L.sandDry, S(0.3f, 1.2f, h));
+
+            float vegAmt = VegCover(ref L, h, slope, wx, wz);
+            Color veg = Color.Lerp(L.grassA, L.grassB, 0.7f * n2 + 0.3f * n3);
+            Color above = Color.Lerp(L.bare, veg, vegAmt);
+            float ground = S(L.sandTop, L.sandTop + 0.7f, h);
+            c = Color.Lerp(c, above, ground);
+
+            Color rock = Color.Lerp(L.rockA, L.rockB, 0.55f * n3 + 0.45f * n);
+            rockCol = rock;
+            float rockAmt = S(L.rockSlope0, L.rockSlope1, slope) * S(-1.5f, 0.2f, h);
+            c = Color.Lerp(c, rock, rockAmt);
+            if (L.kind == IslandKind.Stack)
+                c = Color.Lerp(c, Scale(L.rockA, 1.18f), 0.35f * S(0.7f * L.height, L.height, h));   // weathered, paler top
+
+            // how much of the surface is rock (the shader's strata, roughness and wet band follow it)
+            bool rocky = L.kind == IslandKind.Rocky || L.kind == IslandKind.Stack;
+            float rockish = Mathf.Clamp01(Mathf.Max(rockAmt, rocky ? (1f - vegAmt) * ground : 0f));
+
+            float v = 0.88f + 0.24f * n;
+            return new Color(c.r * v, c.g * v, c.b * v, LookAlpha(rockish));
         }
 
         // ------------------------------------------------------------------ decorations
@@ -720,6 +1339,208 @@ namespace SailSim
                     t.Add(i); t.Add(i + 2); t.Add(i + 3);
                 }
             }
+
+            /// <summary>A lumpy low-poly boulder, flat shaded: a jittered ring at the base, one higher up, a top.</summary>
+            public void AddBoulder(Vector3 b, float r, float hk, ref SmallRng rng, Color col)
+            {
+                const int sides = 6;
+                Vector3[] lo = new Vector3[sides], hi = new Vector3[sides];
+                float a0 = rng.Next01() * Mathf.PI * 2f;
+                for (int k = 0; k < sides; k++)
+                {
+                    float a = a0 + Mathf.PI * 2f * k / sides;
+                    float r0 = r * rng.Range(0.8f, 1.15f), r1 = r * rng.Range(0.5f, 0.8f);
+                    lo[k] = b + new Vector3(Mathf.Cos(a) * r0, -0.3f * r, Mathf.Sin(a) * r0);
+                    hi[k] = b + new Vector3(Mathf.Cos(a + 0.4f) * r1, r * hk * rng.Range(0.45f, 0.6f), Mathf.Sin(a + 0.4f) * r1);
+                }
+                Vector3 top = b + new Vector3(rng.Range(-0.2f, 0.2f) * r, r * hk * rng.Range(0.75f, 0.95f), rng.Range(-0.2f, 0.2f) * r);
+                for (int k = 0; k < sides; k++)
+                {
+                    int k1 = (k + 1) % sides;
+                    Tri(lo[k], hi[k], lo[k1], col);
+                    Tri(lo[k1], hi[k], hi[k1], col);
+                    Tri(hi[k], top, hi[k1], col);
+                }
+            }
+
+            /// <summary>Drops everything added after (vertex count, triangle index count).</summary>
+            public void Truncate(int verts, int tris)
+            {
+                v.RemoveRange(verts, v.Count - verts);
+                n.RemoveRange(verts, n.Count - verts);
+                c.RemoveRange(verts, c.Count - verts);
+                t.RemoveRange(tris, t.Count - tris);
+            }
+
+            void Tri(Vector3 p0, Vector3 p1, Vector3 p2, Color col)
+            {
+                Vector3 nn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
+                int i = v.Count;
+                v.Add(p0); v.Add(p1); v.Add(p2);
+                n.Add(nn); n.Add(nn); n.Add(nn);
+                c.Add(col); c.Add(col); c.Add(col);
+                t.Add(i); t.Add(i + 1); t.Add(i + 2);
+            }
+        }
+
+        /// <summary>
+        /// Trees, scrub and shore boulders of a non-classic island, from its own seed (not the classic trees' stream).
+        /// Everything stands on land (height above 0), so nothing sticks out over water the land mask does not know.
+        /// </summary>
+        void BuildLookDecor(int index, Transform parent, ref int treesLeft)
+        {
+            Island isl = _islands[index];
+            SmallRng rng = new SmallRng(MixSeed(isl.noiseSeed + 1, 7000 + index));
+            PropBuilder pb = new PropBuilder();
+            Color trunkCol = new Color(0.33f, 0.26f, 0.19f);
+            float area = isl.radius * isl.radius * isl.stretch;
+
+            // trees in clumps on the vegetated, gentle ground; never fewer than three on an island (a lone conifer on an
+            // islet reads like a conical buoy). Their own budget (maxLookTrees), not the classic one.
+            int want = isl.trees ? Mathf.Min(Mathf.RoundToInt(area * 0.006f * isl.treeDensity), 160) : 0;
+            want = Mathf.Min(want, _lookTreesLeft);
+            int treeStart = pb.v.Count, treeTris = pb.t.Count, placedTrees = 0;
+            for (int clump = 0; clump < want && placedTrees < want; clump++)
+            {
+                Vector2 c0 = RandomPointOn(isl, ref rng, 0.9f);
+                int n = 3 + (int)(rng.Next01() * 6f);
+                float spread = rng.Range(3f, 9f);
+                for (int k = 0; k < n && placedTrees < want; k++)
+                {
+                    float a = rng.Next01() * Mathf.PI * 2f, rr = spread * Mathf.Sqrt(rng.Next01());
+                    Vector2 q = new Vector2(c0.x + Mathf.Cos(a) * rr, c0.y + Mathf.Sin(a) * rr);
+                    float h = Height(q.x, q.y);
+                    float scale = rng.Range(0.75f, 1.25f);
+                    float shade = rng.Range(0.88f, 1.12f);
+                    float pick = rng.Next01();
+                    if (h < Mathf.Max(3f, isl.sandTop + 1.5f)) continue;
+                    float sx = Height(q.x + 1.5f, q.y) - h, sz = Height(q.x, q.y + 1.5f) - h;
+                    if (Mathf.Abs(sx) > 0.75f || Mathf.Abs(sz) > 0.75f) continue;
+                    if (VegCover(ref isl, h, 1f - 1f / Mathf.Sqrt(1f + (sx * sx + sz * sz) / 2.25f), q.x, q.y) < 0.5f) continue;
+                    Vector3 b = new Vector3(q.x - isl.cx, h - 0.3f, q.y - isl.cz);
+                    bool conifer = isl.kind == IslandKind.Rocky || h > 0.3f * isl.height || pick < 0.45f;
+                    if (conifer)
+                    {
+                        Color g = Scale(isl.treeA, shade);
+                        float kk = isl.kind == IslandKind.Rocky ? 0.8f : 1f;    // wind-bent, squat on bare rock
+                        pb.AddCylinder(b, 0.3f * scale, 1.8f * scale * kk, 6, trunkCol);
+                        pb.AddCone(b + new Vector3(0f, 1.2f * scale * kk, 0f), 2.2f * scale, 4.2f * scale * kk, 8, g);
+                        pb.AddCone(b + new Vector3(0f, 3.6f * scale * kk, 0f), 1.5f * scale, 3.4f * scale * kk, 8, g);
+                    }
+                    else
+                    {
+                        Color g = Scale(isl.treeB, shade);
+                        float th = 5.5f * scale;
+                        pb.AddCylinder(b, 0.22f * scale, th, 6, trunkCol);
+                        pb.AddCone(b + new Vector3(0f, th - 0.4f, 0f), 2.8f * scale, 1.4f * scale, 8, g);
+                        pb.AddCone(b + new Vector3(0f, th - 1.6f, 0f), 2.4f * scale, 1.4f * scale, 8, g);
+                    }
+                    placedTrees++;
+                }
+            }
+            if (placedTrees < 3)
+            {
+                pb.Truncate(treeStart, treeTris);
+                placedTrees = 0;
+            }
+            _lookTreesLeft -= placedTrees;
+
+            // talus: fallen blocks at the foot of cliffs and stacks, half in the water (their tops stay under 1 m above
+            // it, too small to matter for the land grid)
+            int talus = isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Stack || isl.kind == IslandKind.Mixed
+                ? Mathf.Min(Mathf.RoundToInt(2f * Mathf.PI * isl.radius * isl.stretch / (isl.kind == IslandKind.Stack ? 4f : 7f)), 70) : 0;
+            for (int attempt = 0; attempt < talus * 3 && talus > 0; attempt++)
+            {
+                float ang = rng.Next01() * Mathf.PI * 2f;
+                float ca = Mathf.Cos(ang), sa = Mathf.Sin(ang);
+                float size = rng.Range(0.35f, 0.9f), off = rng.Range(-0.3f, 2.2f), hk = rng.Range(0.6f, 1.1f);
+                // walk out to the waterline
+                float rad = 0.3f * isl.radius, step = Mathf.Max(0.25f, isl.radius / 40f);
+                Vector2 q = IslandPoint(isl, ca * rad, sa * rad);
+                while (rad < 1.6f * isl.radius && Height(q.x, q.y) > 0f) { rad += step; q = IslandPoint(isl, ca * rad, sa * rad); }
+                if (rad >= 1.6f * isl.radius) continue;
+                Vector2 w = IslandPoint(isl, ca * (rad + off), sa * (rad + off));
+                float h = Height(w.x, w.y);
+                if (h < -1.2f || h > 0.6f) continue;
+                float steep = Height(IslandPoint(isl, ca * (rad - 2f), sa * (rad - 2f)).x, IslandPoint(isl, ca * (rad - 2f), sa * (rad - 2f)).y);
+                if (steep < 1.5f) continue;          // only under real cliffs
+                float baseY = Mathf.Max(h, -0.5f);
+                size = Mathf.Min(size, (0.9f - baseY) / (0.95f * hk));
+                if (size < 0.3f) continue;
+                Color rc = Color.Lerp(isl.rockA, isl.rockB, rng.Next01());
+                rc.a = LookAlpha(0.9f);
+                pb.AddBoulder(new Vector3(w.x - isl.cx, baseY, w.y - isl.cz), size, hk, ref rng, rc);
+                talus--;
+            }
+
+            // low scrub on vegetated patches (sandy, rocky and mixed islands)
+            int scrub = isl.kind == IslandKind.Sandy || isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed
+                ? Mathf.Min(Mathf.RoundToInt(area * 0.003f * isl.veg), 70) : 0;
+            for (int attempt = 0; attempt < scrub * 4 && scrub > 0; attempt++)
+            {
+                Vector2 q = RandomPointOn(isl, ref rng, 0.97f);
+                float h = Height(q.x, q.y);
+                float size = rng.Range(0.7f, 1.6f);
+                float shade = rng.Range(0.75f, 1f);
+                if (h < 0.8f) continue;
+                float sx = Height(q.x + 1f, q.y) - h, sz = Height(q.x, q.y + 1f) - h;
+                float slope = 1f - 1f / Mathf.Sqrt(1f + sx * sx + sz * sz);
+                if (VegCover(ref isl, h, slope, q.x, q.y) < 0.4f) continue;
+                pb.AddCone(new Vector3(q.x - isl.cx, h - 0.2f, q.y - isl.cz), size, 0.55f * size + 0.3f, 7, Scale(isl.grassB, shade));
+                scrub--;
+            }
+
+            // boulders along the shore (and on a stack's foot: none, the stack is all rock)
+            int boulders = isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed || isl.kind == IslandKind.Green
+                ? Mathf.Min(Mathf.RoundToInt(2f * Mathf.PI * isl.radius * isl.stretch / (isl.kind == IslandKind.Green ? 30f : 12f)), 60) : 0;
+            for (int attempt = 0; attempt < boulders * 5 && boulders > 0; attempt++)
+            {
+                float ang = rng.Next01() * Mathf.PI * 2f;
+                float rad = isl.radius * rng.Range(0.75f, 1.05f);
+                Vector2 q = IslandPoint(isl, Mathf.Cos(ang) * rad, Mathf.Sin(ang) * rad);
+                float h = Height(q.x, q.y);
+                float size = rng.Range(0.4f, 1.1f);
+                if (h < 0.15f || h > 3f) continue;
+                Color rc = Color.Lerp(isl.rockA, isl.rockB, rng.Next01());
+                rc.a = LookAlpha(0.9f);
+                pb.AddBoulder(new Vector3(q.x - isl.cx, h, q.y - isl.cz), size, rng.Range(0.7f, 1.2f), ref rng, rc);
+                boulders--;
+            }
+
+            if (pb.v.Count == 0) return;
+            Mesh m = new Mesh();
+            m.name = "IslandDecor_" + index;
+            if (pb.v.Count > 65000) m.indexFormat = IndexFormat.UInt32;
+            m.SetVertices(pb.v);
+            m.SetNormals(pb.n);
+            m.SetColors(pb.c);
+            var rockUv = new List<Vector4>(pb.c.Count);
+            foreach (Color pc in pb.c) rockUv.Add(new Vector4(pc.r, pc.g, pc.b, 1f));
+            m.SetUVs(1, rockUv);
+            m.SetTriangles(pb.t, 0);
+            m.RecalculateBounds();
+            _meshes.Add(m);
+            GameObject tg = new GameObject("Decor_" + index);
+            tg.transform.SetParent(parent, false);
+            _objects.Add(tg);
+            tg.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = tg.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = _mat;
+            SetupRenderer(mr);
+        }
+
+        /// <summary>World (x, z) of island-frame offsets (across, along before stretch).</summary>
+        static Vector2 IslandPoint(Island isl, float lAcross, float lAlongUnstretched)
+        {
+            float lAlong = lAlongUnstretched * isl.stretch;
+            return new Vector2(isl.cx + lAcross * isl.uz + lAlong * isl.ux, isl.cz - lAcross * isl.ux + lAlong * isl.uz);
+        }
+
+        static Vector2 RandomPointOn(Island isl, ref SmallRng rng, float frac)
+        {
+            float ang = rng.Next01() * Mathf.PI * 2f;
+            float rad = isl.radius * frac * Mathf.Sqrt(rng.Next01());
+            return IslandPoint(isl, Mathf.Cos(ang) * rad, Mathf.Sin(ang) * rad);
         }
 
         void BuildTrees(int index, Transform parent, ref int treesLeft)

@@ -3,7 +3,7 @@ namespace SailSim
     /// <summary>Keys the game reads, independent of the active input backend.</summary>
     public enum GameKey
     {
-        A, D, W, S, R, H, B,
+        A, D, W, S, R, H, B, N,
         Left, Right, Up, Down,
         Digit1, Digit2, Digit3,
         Escape
@@ -45,6 +45,7 @@ namespace SailSim
                 case GameKey.R: return kb.rKey.isPressed;
                 case GameKey.H: return kb.hKey.isPressed;
                 case GameKey.B: return kb.bKey.isPressed;
+                case GameKey.N: return kb.nKey.isPressed;
                 case GameKey.Left: return kb.leftArrowKey.isPressed;
                 case GameKey.Right: return kb.rightArrowKey.isPressed;
                 case GameKey.Up: return kb.upArrowKey.isPressed;
@@ -68,6 +69,7 @@ namespace SailSim
                 case GameKey.R: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.R);
                 case GameKey.H: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.H);
                 case GameKey.B: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.B);
+                case GameKey.N: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.N);
                 case GameKey.Left: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.LeftArrow);
                 case GameKey.Right: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.RightArrow);
                 case GameKey.Up: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.UpArrow);

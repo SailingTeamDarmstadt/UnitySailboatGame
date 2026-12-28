@@ -47,6 +47,9 @@ namespace SailSim.Protocol
         /// <summary>Scenario buoys drawn in their own colour (mark id to colour), applied once the world is built.</summary>
         public readonly Dictionary<string, Color> tints = new Dictionary<string, Color>();
         public bool randomiseHazards;
+        /// <summary>loaded.instruction: the course in words (built-in and generated maps; null for inline scenarios,
+        /// whose instruction is the harness's).</summary>
+        public object instruction;
         public readonly List<BoatRequest> boats = new List<BoatRequest>();
         // to rebuild with another seed (randomise_hazards)
         public Func<int, RaceMapDefinition> buildMap;
@@ -62,7 +65,9 @@ namespace SailSim.Protocol
     {
         public const int MaxBoats = 8;
         public const float DefaultRoundingRadius = 250f;
-        public static readonly string[] Options = { "physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards" };
+        public static readonly string[] Options = { "physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards", "generator" };
+        /// <summary>The scenario name of <see cref="MapGenerator"/>'s maps (options.generator sets what it makes).</summary>
+        public const string GeneratedName = "generated";
         public static readonly string[] Profiles = { "arcade", "realistic" };
 
         static readonly Regex Name = new Regex("^[A-Za-z][A-Za-z0-9_-]*$");
@@ -112,6 +117,12 @@ namespace SailSim.Protocol
             }
             bool collisions = options.ContainsKey("boat_collisions") ? Req.Bool(options, "boat_collisions", "options.boat_collisions") : true;
             plan.randomiseHazards = options.ContainsKey("randomise_hazards") && Req.Bool(options, "randomise_hazards", "options.randomise_hazards");
+            Dictionary<string, object> generator = Req.Has(options, "generator") ? Req.Object(options, "generator", "options.generator") : null;
+            var inlineProbe = scenario as Dictionary<string, object>;
+            bool generatedBase = GeneratedName.Equals(scenario as string)
+                || (inlineProbe != null && GeneratedName.Equals(inlineProbe.ContainsKey("map") ? inlineProbe["map"] as string : null));
+            if (generator != null && !generatedBase)
+                throw new ProtocolError("bad_request", "options.generator is for scenario '" + GeneratedName + "' or an inline scenario on map '" + GeneratedName + "' only");
 
             // ---- the scenario
             var setup = new SessionSetup();
@@ -124,10 +135,19 @@ namespace SailSim.Protocol
             string scenarioName = scenario as string;
             if (scenarioName != null)
             {
-                if (UnityMap(scenarioName) == null)
-                    throw new ProtocolError("unknown_scenario", "no scenario '" + scenarioName + "' (known: sprint, archipelago)");
+                bool generated = scenarioName == GeneratedName;
+                if (!generated && UnityMap(scenarioName) == null)
+                    throw new ProtocolError("unknown_scenario", "no scenario '" + scenarioName + "' (known: sprint, archipelago, " + GeneratedName + ")");
                 string n = scenarioName;
-                baseMap = () => UnityMap(n);
+                if (generated)
+                {
+                    // the map follows the load's seed unless options.generator.seed fixes it
+                    int mapSeed = generator != null && Req.Has(generator, "seed") ? (int)Req.OptInt(generator, "seed", 0) : seed;
+                    if (mapSeed < 0) throw new ProtocolError("bad_request", "options.generator.seed must be >= 0");
+                    MapGenParams gp = GeneratorParams(generator);
+                    baseMap = () => MapGenerator.Generate(mapSeed, gp);
+                }
+                else baseMap = () => UnityMap(n);
                 RaceMapDefinition probe = baseMap();
                 plan.scenarioName = scenarioName;
                 plan.mapName = scenarioName;
@@ -135,6 +155,7 @@ namespace SailSim.Protocol
                 plan.startTime = probe.course.Length > 0 ? (float?)probe.countdownSeconds : null;
                 setup.wind = new WindSettings();
                 if (probe.windSpeed > 0f) setup.wind.speed = probe.windSpeed;
+                setup.wind.directionDeg = probe.designWindDeg;   // 0 on the built-in maps, the default
                 setup.roundingRadius = DefaultRoundingRadius;
                 useSlots = true;
             }
@@ -143,11 +164,21 @@ namespace SailSim.Protocol
                 var inline = scenario as Dictionary<string, object>;
                 if (inline == null) throw new ProtocolError("bad_request", "scenario must be a name or an object");
                 InlineScenario s = InlineScenario.Parse(inline);
-                if (UnityMap(s.map) == null)
-                    throw new ProtocolError("unknown_map", "map '" + s.map + "' is not a Unity map (Unity knows sprint and archipelago; " +
-                        "the catalog's KML maps come with shared maps, roadmap step 7)");
+                bool onGenerated = s.map == GeneratedName;
+                if (!onGenerated && UnityMap(s.map) == null)
+                    throw new ProtocolError("unknown_map", "map '" + s.map + "' is not a Unity map (Unity knows sprint, archipelago and " +
+                        GeneratedName + "; the catalog's KML maps come with shared maps, roadmap step 7)");
                 InlineScenario sc = s;
-                baseMap = () => sc.ToMap(UnityMap(sc.map));
+                if (onGenerated)
+                {
+                    // a generated world (islands, its hazards unless hazards: false) under the scenario's own course and buoys;
+                    // the world follows the load's seed unless options.generator.seed fixes it
+                    int worldSeed = generator != null && Req.Has(generator, "seed") ? (int)Req.OptInt(generator, "seed", 0) : seed;
+                    if (worldSeed < 0) throw new ProtocolError("bad_request", "options.generator.seed must be >= 0");
+                    MapGenParams gp = GeneratorParams(generator);
+                    baseMap = () => sc.ToMap(MapGenerator.Generate(worldSeed, gp));
+                }
+                else baseMap = () => sc.ToMap(UnityMap(sc.map));
                 inlineBuoys = new Dictionary<string, InlineScenario.BuoySpec>();
                 foreach (InlineScenario.BuoySpec b in s.buoys) inlineBuoys[b.id] = b;
                 plan.scenarioName = name ?? "inline";
@@ -174,6 +205,7 @@ namespace SailSim.Protocol
                 return m;
             };
             setup.map = plan.buildMap(seed);
+            if (scenarioName != null && setup.map.course.Length > 0) plan.instruction = InstructionJson(setup.map);
             Dictionary<string, InlineScenario.BuoySpec> scenarioBuoys = inlineBuoys;
             foreach (MarkSpec m in BuoyMarks(setup.map))
             {
@@ -259,6 +291,54 @@ namespace SailSim.Protocol
                 setup.boats.Add(new SessionBoat { name = b.id, start = b.start, headingDeg = b.heading, controller = b.controller });
             plan.setup = setup;
             return plan;
+        }
+
+        /// <summary>loaded.instruction: {"text": canonical, "steps": one per course element, "paraphrases": [...]}.</summary>
+        static JsonObject InstructionJson(RaceMapDefinition map)
+        {
+            var paraphrases = new List<object>();
+            for (int k = 1; k <= CourseInstruction.Paraphrases; k++) paraphrases.Add(CourseInstruction.Text(map, k));
+            return new JsonObject()
+                .Add("text", CourseInstruction.Text(map, 0))
+                .Add("steps", new List<object>(CourseInstruction.Steps(map).ToArray()))
+                .Add("paraphrases", paraphrases);
+        }
+
+        static readonly string[] GeneratorKeys = { "seed", "template", "size", "islands", "variety", "looks", "hazards", "min_wind", "max_wind" };
+
+        /// <summary>options.generator: what MapGenerator makes (its seed is read by the caller).</summary>
+        static MapGenParams GeneratorParams(Dictionary<string, object> g)
+        {
+            var p = new MapGenParams();
+            if (g == null) return p;
+            foreach (string key in g.Keys)
+                if (Array.IndexOf(GeneratorKeys, key) < 0)
+                    throw new ProtocolError("unsupported", "unknown options.generator field '" + key + "' (known: " + string.Join(", ", GeneratorKeys) + ")");
+            if (Req.Has(g, "template"))
+            {
+                string t = Req.String(g, "template", "options.generator.template");
+                CourseTemplate ct;
+                if (!MapGenParams.TryParseTemplate(t, out ct))
+                    throw new ProtocolError("bad_request", "options.generator.template must be any, windward_leeward, triangle, slalom or random, got '" + t + "'");
+                p.template = ct;
+            }
+            p.size = GenNumber(g, "size", 0.4, 2.5, p.size);
+            p.islands = GenNumber(g, "islands", 0, 1, p.islands);
+            p.variety = GenNumber(g, "variety", 0, 1, p.variety);
+            p.looks = GenNumber(g, "looks", 0, 1, p.looks);
+            p.hazards = GenNumber(g, "hazards", 0, 1, p.hazards);
+            p.minWind = GenNumber(g, "min_wind", 2, 16, p.minWind);
+            p.maxWind = GenNumber(g, "max_wind", 2, 16, p.maxWind);
+            if (p.maxWind < p.minWind) throw new ProtocolError("bad_request", "options.generator: max_wind < min_wind");
+            return p;
+        }
+
+        static float GenNumber(Dictionary<string, object> g, string key, double min, double max, float def)
+        {
+            if (!Req.Has(g, key)) return def;
+            double v = Req.Number(g, key, "options.generator." + key);
+            if (v < min || v > max) throw new ProtocolError("bad_request", "options.generator." + key + " must be in [" + Fmt(min) + ", " + Fmt(max) + "], got " + Fmt(v));
+            return (float)v;
         }
 
         /// <summary>hazards: false. Barrels, power-ups, rock spires, motorboats, whales and whirlpools go;

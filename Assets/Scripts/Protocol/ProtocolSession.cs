@@ -60,6 +60,7 @@ namespace SailSim.Protocol
         long _stepTarget;
         LoadPlan _pendingPlan;
         int? _pendingResetSeed;   // a reset that rebuilt the world: reset with this seed when it is built
+        Dictionary<BoatState, Pose> _pendingPoses;   // and these boats where that reset asked
         int _framesSinceBuilt;
         GameBootstrap _oldBoot;   // the world being replaced
         float _nextPush;
@@ -247,6 +248,7 @@ namespace SailSim.Protocol
         void Load(long id, Dictionary<string, object> req)
         {
             LoadPlan plan = Scenarios.Plan(req, _lockstep);   // throws before anything changes
+            _pendingPoses = null;
             StartBuild(id, plan, null);
         }
 
@@ -275,7 +277,16 @@ namespace SailSim.Protocol
             HookWorld(boot, _pendingPlan);
             if (_pendingResetSeed.HasValue)
             {
-                DoReset(_pendingResetSeed.Value);
+                var poses = _pendingPoses;
+                _pendingPoses = null;
+                if (poses != null)
+                {
+                    // the rebuilt world has new BoatStates: match them by id
+                    var byId = new Dictionary<BoatState, Pose>();
+                    foreach (var kv in poses) byId[_byId[kv.Key.id]] = kv.Value;
+                    poses = byId;
+                }
+                DoReset(_pendingResetSeed.Value, poses);
                 Send(Observation(_busyId, true));
                 return;
             }
@@ -291,14 +302,16 @@ namespace SailSim.Protocol
                         .Add("rudder_rate", s.rudderRateDegPerSec)
                         .Add("sheet_rate", s.sheetRateDegPerSec)));
             }
-            Send(new JsonObject()
+            var loadedMsg = new JsonObject()
                 .Add("type", "loaded").Add("re", _busyId)
                 .Add("scenario", _plan.scenarioName).Add("map", _plan.mapName)
                 .Add("boats", boats).Add("course", _plan.course)
                 .Add("start_time", _plan.startTime.HasValue ? (object)_plan.startTime.Value : null)
                 .Add("buoys", _plan.buoys)
                 .Add("hazards", Hazards(boot))
-                .Add("land", LandGrid(boot)));
+                .Add("land", LandGrid(boot));
+            if (_plan.instruction != null) loadedMsg.Add("instruction", _plan.instruction);   // absent for inline scenarios
+            Send(loadedMsg);
         }
 
         const float RockReach = 1.25f;      // a spire's waterline ring reaches up to 1.25 x its radius (HazardBuilder.Spire)
@@ -452,25 +465,53 @@ namespace SailSim.Protocol
             if (!_resetDone) throw new ProtocolError("not_ready", "reset after load");
         }
 
+        struct Pose { public float east, north, heading; }
+
+        /// <summary>reset.boats: {id: {east, north, heading}}, boats to put there instead of on their
+        /// starts (for sampling states without sailing to them). All checked before anything changes.</summary>
+        Dictionary<BoatState, Pose> Poses(Dictionary<string, object> req)
+        {
+            Dictionary<string, object> boats = Req.OptObject(req, "boats");
+            if (boats == null) return null;
+            var poses = new Dictionary<BoatState, Pose>();
+            foreach (var kv in boats)
+            {
+                BoatState b;
+                if (!_byId.TryGetValue(kv.Key, out b)) throw new ProtocolError("unknown_boat", "no boat '" + kv.Key + "' in this session");
+                var d = kv.Value as Dictionary<string, object>;
+                if (d == null) throw new ProtocolError("bad_request", "boats." + kv.Key + " must be {east, north, heading}");
+                string where = "boats." + kv.Key;
+                double h = Req.Number(d, "heading", where + ".heading");
+                if (h < 0 || h > 360) throw new ProtocolError("bad_request", where + ".heading must be in [0, 360], got " + h.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                poses[b] = new Pose { east = (float)Req.Number(d, "east", where + ".east"),
+                                      north = (float)Req.Number(d, "north", where + ".north"),
+                                      heading = (float)(h % 360.0) };
+            }
+            return poses;
+        }
+
         void Reset(long id, Dictionary<string, object> req)
         {
             NeedLoad();
             int seed = (int)Req.OptInt(req, "seed", _seed);
+            Dictionary<BoatState, Pose> poses = Poses(req);
             if (_plan.randomiseHazards && seed != _builtSeed)
             {
                 // the hazard layouts follow the seed: build the world again with the new one
                 LoadPlan plan = _plan;
                 plan.seed = seed;
                 plan.setup.map = plan.buildMap(seed);
+                _pendingPoses = poses;
                 StartBuild(id, plan, seed);
                 return;
             }
-            DoReset(seed);
+            DoReset(seed, poses);
             Send(Observation(id, true));
         }
 
-        /// <summary>Every boat on its start, the race cleared, SimTime 0, the weather from the seed.</summary>
-        void DoReset(int seed)
+        /// <summary>Every boat on its start (or where `poses` puts it), the race cleared, SimTime 0,
+        /// the weather from the seed.</summary>
+        void DoReset(int seed, Dictionary<BoatState, Pose> poses = null)
         {
             _seed = seed;
             EnvironmentManager env = _boot.Environment;
@@ -478,6 +519,9 @@ namespace SailSim.Protocol
             env.waves.seed = seed + 1;
             env.ResetSim();
             _boot.ResetBoat();   // boats to their starts (zero velocity, neutral controls), fresh autopilots, race restarted
+            if (poses != null)
+                foreach (var kv in poses)
+                    kv.Key.racer.Boat.ResetState(new Vector3(kv.Value.east, 0f, kv.Value.north), kv.Value.heading);
             RaceManager race = _boot.Race;
             if (race != null)
             {

@@ -138,6 +138,8 @@ along `axisDeg`, roughness, shelf width).
 
 ```csharp
 RaceMapDefinition   // islands + MarkSpec[] + CourseWaypoint[] + start slots; RaceMaps.Archipelago()
+MapGenerator        // Generate(seed, MapGenParams) -> RaceMapDefinition (deterministic), Check(map), Instruction(map);
+                    // uses IslandManager.Field (the island terrain without building it) to test depths
 RaceManager         // singleton: Build(map), Register(boat, name) -> RaceEntrant, Restart(),
                     // RaceClock (s since gun, < 0 before), WaypointPoint(i), events WaypointPassed / EntrantFinished
 RaceEntrant         // NextWaypoint, Started, Ocs, Finished, PassTimes[], MarkTouches

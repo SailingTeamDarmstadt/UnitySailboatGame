@@ -254,6 +254,109 @@ Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.SpeedTest.Run
 grep '^SPEED' speed.log
 ```
 
+## Generated maps
+
+`MapGenerator.Generate(seed, params)` (`Assets/Scripts/Race/MapGenerator.cs`) builds a random race
+map: the same seed and parameters always give the same map. It is meant for training and
+evaluating controllers on many different courses.
+
+- **Course first, scenery second.** A random wind direction; a course from a template laid
+  in that wind; islands round the legs, kept out of a corridor along each leg (wider on
+  beats, for tacking room) and off the marks and the start; then hazards along the legs.
+- **Templates**: `windward_leeward` (beat, run back to a mark or a gate, reach to the finish),
+  `triangle` (beat, two reaches round a wing mark, reach to the finish), `slalom` (reaches and
+  runs only, a gybe at every mark, like Island Sprint), `random` (2-5 legs in any direction), or
+  `any` (one of these, from the seed).
+- **Parameters** (`MapGenParams`): `size` (leg length scale, 0.4-2.5; 1 means legs of about
+  130-420 m), `islands` and `hazards` (0-1 each; 1 is about Island Sprint's amount), `variety`
+  and `looks` (0-1 each, see below), `arcade` (the boat), `minWind` / `maxWind` (m/s).
+- **Variety.** With `variety` 0 (the default) the islands are rounded blobs of 12-110 m, kept well
+  clear of the legs: the maps every seed has always given. Above 0 the islands round the course are
+  drawn as features of every size and shape: single islands from 5 m rocks to 170 m (round to
+  6 times as long as wide, smooth to ragged), scatters of rocks, winding chains (joined into long,
+  bent islands or with straits between), crescents round a bay, big islands with peninsulas,
+  channels (two long islands with a 25-80 m passage), and sometimes a mainland coast beyond the
+  course. Land comes nearer the legs (the A* check still keeps every leg sailable). Coasts can be
+  bent by noise (`IslandSpec.warp`: hooks, inlets, irregular bays) and be rougher (`roughness` up
+  to 3). Overlapping pieces are one island: the terrain is the highest of them.
+- **Looks.** With `looks` 0 (the default) every island is the classic green hill with a beach rim,
+  exactly as before. With 1 every piece of scenery gets one of the newer looks (`IslandKind`,
+  `IslandSpec.kind`): `Stack` (sea stacks and skerries: small, steep, jagged rock spires and low
+  awash rocks, no beach, no trees; the scatters of rocks become clusters of them), `Sandy` (low and
+  flat, wide pale beaches, a dune ridge, sparse scrub), `Rocky` (cliffs at the waterline, knobbly
+  bare rock, patchy vegetation, coves), `Green` (forested hills, narrow beaches) and `Mixed` (rocky
+  headlands and cliffs with beaches in the bays). The kind suits the piece (a scatter of rocks is
+  stacks, a peninsula is more often mixed or green) and the pieces of one island share it and its
+  palette (`IslandSpec.lookSeed`): lighter or darker, warmer or cooler rock, sand and greens, all
+  natural colours. In between, that share of the pieces. The looks come from a random stream of
+  their own, so the course and the island layout are those of `looks` 0; the landforms only ever
+  shrink inside the room an island was given (narrower shelves, coves cut inwards). Every landform
+  is in the one height function, so the visual mesh, the collider, `GetWaterDepth`, the land mask
+  and the map check agree (a stack in the camera image is land in the mask and stops the boat).
+  Steep looks get finer meshes (a stack's cells are 0.35-1 m). Hand-made maps keep the classic look
+  unless an `IslandSpec` asks for a kind.
+- **Checked.** Every map is tested on a 4 m grid over the island terrain (the same height function
+  the game uses) and the solid hazards. Marks, lines and start slots must be in deep water, every
+  mark needs room to be rounded, and every leg must be sailable without a long detour (A*). A map
+  that fails is drawn again. A rock, barrel field or whirlpool that would block a leg is left out.
+  `MapGenerator.Check(map)` runs the same test on any map; Island Sprint and Archipelago pass it.
+- **Instruction.** `CourseInstruction` describes any map's course in words, for a policy that has
+  a compass, GPS and a chart. It gives compass bearings and distances from one course element to the
+  next, the rounding side, what the marks look like, a nearby island for each mark, upwind legs (tack),
+  and the hazards along each leg:
+  "After the start signal, cross the start line between the white committee boat and the orange pin
+  buoy, heading north. Then sail about 350 m north to the yellow buoy (with an island about 150 m to
+  its north-west) and leave it to starboard. This leg is upwind, so you will have to tack. ..."
+  `Text(map, 0)` is the canonical wording, `Text(map, k)` a paraphrase, and `Steps(map)` one sentence
+  per course element. The protocol sends all three in `loaded.instruction` for built-in and generated
+  maps, and `VideoRecorder` writes them next to its videos (`<map>-instruction.txt`).
+
+To play one, use `-sailsim-map generated -sailsim-map-seed 7` or the config file:
+
+```json
+"map": "generated", "mapSeed": 7,
+"generator": { "template": "any", "size": 1, "islands": 0.5, "variety": 0, "looks": 0, "hazards": 0.5,
+               "arcade": true, "minWind": 5, "maxWind": 9 }
+```
+
+The map is laid for its own wind direction, which it sets unless the config file sets the
+wind. **N** in game loads the next seed. Over the protocol, use scenario `generated` (see below).
+
+Batch check: generates 50 seeds per template, checks each one is deterministic and passes `Check`,
+logs attempts and timing, and draws charts of the first few to `Logs/MapGen/` (also in the menu:
+**SailSim → Generate Test Maps**):
+
+```sh
+Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Run \
+  -mapgen-count 200 -mapgen-islands 1 -mapgen-variety 1 -mapgen-looks 1 -mapgen-hazards 1 -logFile mapgen.log
+grep '^MAPGEN' mapgen.log
+```
+
+`MapGenTest.Fingerprint` writes one hash per map (4 templates x 100 seeds x 3 island densities) to
+`Logs/MapGen/fingerprint.txt`: run it before and after a change to the generator or the terrain and
+compare the files, to prove existing maps stay as they were.
+
+Videos: `VideoRecorder` lets the course autopilot sail a map and records a raw MP4: only the camera
+image, with no HUD, rounding arrows or other overlays. Each frame advances the simulation by a fixed
+time, so the video runs at exactly `-video-speed` times real time (default 4×). It needs graphics (no
+`-nographics`) and ffmpeg (`brew install ffmpeg`):
+
+```sh
+Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.VideoRecorder.Run \
+  -sailsim-map generated -sailsim-map-seed 3 -video-camera chase,bow,masthead -logFile video.log
+# -video-camera: chase, onboard, bow, masthead (comma list) or all; -video-speed 4, -video-fps 30, -video-size 1280x720,
+# -video-limit 600 (race-clock seconds), -video-keep-frames (keep the JPG frames)
+```
+
+It writes `Logs/Video/<map>-<camera>.mp4`: one video per camera, all of the same run. `chase` is the
+game's camera. The others are mounted on the boat (`BoatCameras`) and heel and pitch with it.
+`onboard` is at the helmsman's eye (the mainsail fills much of the view), `bow` at the stem head,
+ahead of the forestay, and `masthead` at the top of the mast, looking forward and down (the bow
+at the bottom of the image). The protocol's `render` offers all four, and `chart`.
+
+`MapGenerator.Version` goes up whenever the same seed and parameters start giving a different map.
+Record it with the seed and parameters of every training episode.
+
 ## Islands (random map)
 
 With `"map": "random"`, `IslandManager` (the `Islands` object) generates seeded islands with beaches and
@@ -302,6 +405,10 @@ grep SAILSIM server.log        # "SAILSIM protocol server listening on ws://127.
 # with cameras (render): the same without -nographics; a built player: Player -sailsim-server
 ```
 
+On Linux servers and SLURM clusters, the Linux build serves it without the editor or a Unity
+license, headless with cameras (software rendering): see [docs/LINUX.md](docs/LINUX.md). The
+workflow `.github/workflows/linux.yml` builds it and smoke-tests it on every push.
+
 | Flag | Meaning |
 | --- | --- |
 | `-sailsim-server` | serve on `ws://127.0.0.1:8765` |
@@ -318,8 +425,15 @@ has open; run it on a copy of the project then.
 What it serves:
 
 - **Scenarios** by name: `sprint` (Island Sprint, arcade boat) and `archipelago` (realistic boat),
-  their courses and start slots. Inline scenarios (the scenario YAML as JSON, named by `load.name`,
-  else `"inline"`) on one of those two maps, with their own course, start, wind and buoys; the course maps to a `RaceMapDefinition` as in
+  their courses and start slots, and `generated`: a map from `MapGenerator` (see "Generated
+  maps"). By default it uses the `load`'s seed, so a new `load` with another seed gives another map,
+  and a `reset` changes only the weather. `options.generator` sets `seed` (a fixed map for any
+  weather seed), `template`, `size`, `islands`, `variety`, `looks`, `hazards`, `min_wind` and `max_wind`. The wind
+  direction is the map's own. `loaded` returns its course, buoys, hazards and land mask as for
+  the other maps. Inline scenarios (the scenario YAML as JSON, named by `load.name`,
+  else `"inline"`) on one of those maps (`"map": "generated"`: the generated world for
+  `options.generator`, its islands and hazards without its course; `sim_protocol.tasks` puts its
+  task buoys there), with their own course, start, wind and buoys; the course maps to a `RaceMapDefinition` as in
   `scenarios/README.md` (`rounding_radius` → `RaceManager.roundingRadius`, the start line's
   starboard end is drawn as the committee boat, which is visual only). `loaded.course.marks` holds
   the marks the sequence uses; a mark no element uses is not placed. The catalog's KML maps answer
@@ -339,9 +453,13 @@ What it serves:
   know, `sim_protocol.sensors`) are accepted and ignored: the session always reports everything.
 - **Options**: `physics` (`arcade` | `realistic`), `hazards` (false removes barrels, power-ups,
   rock spires, motorboats, whales and whirlpools; gusts and calms stay), `wave_height`,
-  `boat_collisions`, `randomise_hazards`. A session ignores `SailSimConfig.json`.
+  `boat_collisions`, `randomise_hazards`, `generator` (scenario `generated` only). A session
+  ignores `SailSimConfig.json`.
 - **Seeds**: `wind.seed = seed`, `waves.seed = seed + 1` at every `reset`; hazard layouts keep the
   map's seeds unless `randomise_hazards` (then a `reset` with a new seed rebuilds the world).
+- **Poses**: `reset` takes optional `boats: {id: {east, north, heading}}` and puts those boats
+  there instead of on their starts (`Sailboat.ResetState`: at rest, neutral controls). Sampling
+  many states of one world this way costs milliseconds each; a `load` rebuilds the scene.
 - **Boats**: up to 8; controller `external` (protocol actions), `builtin` (the `CourseAutopilot`
   at Normal level; it follows the course's via points while the wind is within 45° of the
   scenario's wind) or `human` (keyboard, real time only; two at most, WASD and arrows in split
@@ -351,7 +469,7 @@ What it serves:
   a `collision`, named in the event's `other`: a boat id, `mark` (a course mark), `buoy`, `barrel`,
   `motorboat`, `whale` (also when a whale throws the boat), `rock` or `object`.
 - **Cameras** (not with `-nographics`): `onboard` (cockpit, over the bow, heels with the boat),
-  `chase` (14 m behind, 5 m up) and `chart` (straight down, north up, 150 m north–south).
+  `bow` (stem head), `masthead` (top of the mast, looking forward and down), `chase` (14 m behind, 5 m up) and `chart` (straight down, north up, 150 m north–south).
 
 **Physics profiles.** `arcade` is `BoatTuning.Arcade` (Island Sprint's boat). `realistic` is only a
 named placeholder for now: it is `BoatTuning.Realistic`, the game's default keelboat tuning,
@@ -376,10 +494,6 @@ PYTHONPATH=../sailboat-simulator/src/sim_protocol python Tools/protocol_smoke.py
 ```
 
 Code: `Assets/Scripts/Protocol/` (WebSocket server, session, scenarios, probes, cameras).
-On Linux servers and SLURM clusters, the Linux build serves it without the editor or a Unity
-license, headless with cameras (software rendering): see [docs/LINUX.md](docs/LINUX.md). The
-workflow `.github/workflows/linux.yml` builds it and smoke-tests it on every push.
-
 
 ## Headless check
 
