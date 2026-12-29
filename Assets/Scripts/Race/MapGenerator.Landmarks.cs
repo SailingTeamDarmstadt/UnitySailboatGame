@@ -117,69 +117,121 @@ namespace SailSim
                 }
             }
 
+            /// <summary><see cref="Check"/> of the map as it stands, with the land made ready once (the same answer).</summary>
+            string CheckMap()
+            {
+                if (_checkIslands != _map.islands)
+                {
+                    _checkIslands = _map.islands;
+                    _checkField = _landField != null ? new IslandManager.Field(_map.islands, _map.seabedDepth, _landField)
+                                                     : new IslandManager.Field(_map.islands, _map.seabedDepth, _map.land);
+                    _checkCells = new ShallowCells();
+                }
+                return CheckWith(_map, _checkField, Shallow, _checkCells);
+            }
+
+            IslandSpec[] _checkIslands;              // CheckMap's field and cell depths, while the islands stay these
+            IslandManager.Field _checkField;
+            ShallowCells _checkCells;
+
             /// <summary>
             /// The last word on the extras: the map must pass <see cref="Check"/> exactly as a user would run it (its
             /// own grid, landmarks' solid parts included). The placements check on the generator's grid, which lies
-            /// a little differently, so a gap a cell wide can be open there and shut here. Drops the added buoys
-            /// nearest the legs, a third at a time, then landmarks, the last placed first, until it passes. Draws
-            /// nothing, so a map that passes is unchanged.
+            /// a little differently, so a gap a cell wide can be open there and shut here. First, without any added
+            /// buoy: if that is blocked too, a shoal or a landmark is in the way, and the one that is goes (each tried
+            /// alone, the shoals first, then all of them). Then the added buoys come back, less the third nearest the
+            /// legs at a time, until it passes. Draws nothing, so a map that passes is unchanged.
             /// </summary>
-            void KeepSailable(int marksBefore, int marksLandmarks)
+            void KeepSailable(int marksBefore, int marksLandmarks, int marksShoals)
             {
-                if (Check(_map) == null) return;
-                var keep = new List<MarkSpec>();
-                for (int i = 0; i < marksLandmarks; i++) keep.Add(_map.marks[i]);
+                if (CheckMap() == null) return;
+                MarkSpec[] all = _map.marks;
+                var course = new List<MarkSpec>();
+                for (int i = 0; i < marksBefore; i++) course.Add(all[i]);
+                var lmMarks = new List<MarkSpec>(_lmMarks ?? new List<MarkSpec>());
+                var owner = new List<int>(_lmMarkOwner ?? new List<int>());
+                var lms = new List<LandmarkSpec>(_map.landmarks ?? new LandmarkSpec[0]);
                 var nav = new List<int>();
-                for (int i = marksLandmarks; i < _map.marks.Length; i++) nav.Add(i);
+                for (int i = marksShoals; i < all.Length; i++) nav.Add(i);
+
+                // the marks: the course's, the landmarks' still in, the shoals' still in, and these added buoys
+                System.Action<List<int>> setMarks = keepNav =>
+                {
+                    var marks = new List<MarkSpec>(course);
+                    for (int j = 0; j < lmMarks.Count; j++) if (owner[j] >= 0) marks.Add(lmMarks[j]);
+                    foreach (Shoal sh in _shoals) marks.AddRange(sh.marks);
+                    var rest = new List<int>(keepNav);
+                    rest.Sort();
+                    foreach (int i in rest) marks.Add(all[i]);
+                    _map.marks = marks.ToArray();
+                    var kept = new List<LandmarkSpec>();
+                    for (int k = 0; k < lms.Count; k++) if (lms[k] != null) kept.Add(lms[k]);
+                    _map.landmarks = kept.ToArray();
+                };
+                System.Action<int> dropLandmark = k =>
+                {
+                    lms[k] = null;
+                    for (int j = 0; j < owner.Count; j++) if (owner[j] == k) owner[j] = -1;
+                };
+
+                setMarks(new List<int>());
+                bool removed = false;
+                if (CheckMap() != null)
+                {
+                    removed = true;
+                    bool ok = false;
+                    for (int k = _shoals.Count - 1; k >= 0 && !ok; k--)
+                    {
+                        Shoal sh = _shoals[k];
+                        RemoveShoal(sh);
+                        setMarks(new List<int>());
+                        if (CheckMap() == null) ok = true;
+                        else { RestoreShoal(sh, k); setMarks(new List<int>()); }
+                    }
+                    for (int k = lms.Count - 1; k >= 0 && !ok; k--)
+                    {
+                        if (lms[k] == null) continue;
+                        LandmarkSpec keepLm = lms[k];
+                        var keepOwner = new List<int>(owner);
+                        dropLandmark(k);
+                        setMarks(new List<int>());
+                        if (CheckMap() == null) ok = true;
+                        else { lms[k] = keepLm; owner = keepOwner; setMarks(new List<int>()); }
+                    }
+                    for (int k = lms.Count - 1; k >= 0 && !ok; k--)
+                    {
+                        if (lms[k] == null) continue;
+                        dropLandmark(k);
+                        setMarks(new List<int>());
+                        if (CheckMap() == null) ok = true;
+                    }
+                    while (!ok && _shoals.Count > 0)
+                    {
+                        RemoveShoal(_shoals[_shoals.Count - 1]);
+                        setMarks(new List<int>());
+                        if (CheckMap() == null) ok = true;
+                    }
+                    if (!ok) return;      // the course itself (cannot happen: it was checked before any extra)
+                }
+
+                // the added buoys back, less the third nearest the legs at a time
                 var legDist = new Dictionary<int, float>();
                 foreach (int i in nav)
                 {
                     float best = float.MaxValue;
                     for (int l = 0; l < _plan.Legs; l++)
-                        best = Mathf.Min(best, SegDist(_map.marks[i].Position, _plan.points[l], _plan.points[l + 1]));
+                        best = Mathf.Min(best, SegDist(all[i].Position, _plan.points[l], _plan.points[l + 1]));
                     legDist[i] = best;
                 }
                 nav.Sort((a, b) => legDist[a] != legDist[b] ? legDist[a].CompareTo(legDist[b]) : a.CompareTo(b));
-                MarkSpec[] all = _map.marks;
+                if (!removed && nav.Count > 0) nav.RemoveRange(0, Mathf.Max(1, nav.Count / 3));   // all of them failed already
                 while (nav.Count > 0)
                 {
+                    setMarks(nav);
+                    if (CheckMap() == null) return;
                     nav.RemoveRange(0, Mathf.Max(1, nav.Count / 3));
-                    var marks = new List<MarkSpec>(keep);
-                    var rest = new List<int>(nav);
-                    rest.Sort();
-                    foreach (int i in rest) marks.Add(all[i]);
-                    _map.marks = marks.ToArray();
-                    if (Check(_map) == null) return;
                 }
-                // still blocked without any added buoy: the landmarks, the last placed first, with their marks
-                if (_map.landmarks == null || _lms == null) return;
-                var lms = new List<LandmarkSpec>(_map.landmarks);
-                var lmMarks = new List<MarkSpec>(_lmMarks ?? new List<MarkSpec>());
-                var owner = new List<int>(_lmMarkOwner ?? new List<int>());
-                var course = new List<MarkSpec>();
-                for (int i = 0; i < marksBefore; i++) course.Add(all[i]);
-                // usually one is in the way: try without each alone, the last placed first
-                for (int k = lms.Count - 1; k >= 0; k--)
-                {
-                    var one = new List<LandmarkSpec>(lms);
-                    one.RemoveAt(k);
-                    var marks = new List<MarkSpec>(course);
-                    for (int j = 0; j < lmMarks.Count; j++) if (owner[j] != k) marks.Add(lmMarks[j]);
-                    _map.landmarks = one.ToArray();
-                    _map.marks = marks.ToArray();
-                    if (Check(_map) == null) return;
-                }
-                for (int k = lms.Count - 1; k >= 0; k--)
-                {
-                    lms.RemoveAt(k);
-                    for (int j = owner.Count - 1; j >= 0; j--)
-                        if (owner[j] == k) { owner.RemoveAt(j); lmMarks.RemoveAt(j); }
-                    _map.landmarks = lms.ToArray();
-                    var marks = new List<MarkSpec>(course);
-                    marks.AddRange(lmMarks);
-                    _map.marks = marks.ToArray();
-                    if (Check(_map) == null) return;
-                }
+                setMarks(nav);
             }
 
             static void Repeat(int n, System.Func<bool> place)

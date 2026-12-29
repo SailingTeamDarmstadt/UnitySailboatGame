@@ -72,6 +72,13 @@ namespace SailSim
         /// 0 = none, 1 = plenty. Negative = as 'variety'. Drawn from a stream of its own, like navMarks.
         /// </summary>
         public float landmarks = -1f;
+        /// <summary>
+        /// Shallows under the water, always with the marks that warn of them (IALA): banks and reefs in open water
+        /// (isolated danger marks on small ones, cardinals round larger ones), spits running out from the shore
+        /// (a cardinal off the tip), banks along a river (lateral marks on their channel side). 0 = none, 1 = plenty.
+        /// Negative = as 'variety'. Drawn from a stream of its own, like navMarks.
+        /// </summary>
+        public float shoals = -1f;
         /// <summary>Arcade boat (like Island Sprint) or the realistic one (like Archipelago).</summary>
         public bool arcade = true;
         /// <summary>Mean wind speed range, m/s; the direction is drawn from the seed (any).</summary>
@@ -90,6 +97,7 @@ namespace SailSim
             current = Mathf.Clamp(float.IsNaN(current) ? 1f : current, 0f, 2f);
             navMarks = float.IsNaN(navMarks) || navMarks < 0f ? variety : Mathf.Clamp01(navMarks);
             landmarks = float.IsNaN(landmarks) || landmarks < 0f ? variety : Mathf.Clamp01(landmarks);
+            shoals = float.IsNaN(shoals) || shoals < 0f ? variety : Mathf.Clamp01(shoals);
             minWind = Mathf.Clamp(float.IsNaN(minWind) ? 5f : minWind, 2f, 16f);
             maxWind = Mathf.Clamp(float.IsNaN(maxWind) ? 9f : maxWind, minWind, 16f);
             if (!Enum.IsDefined(typeof(CourseTemplate), template)) template = CourseTemplate.Any;
@@ -166,7 +174,7 @@ namespace SailSim
     public static partial class MapGenerator
     {
         /// <summary>Bumped whenever the same seed and parameters give a different map.</summary>
-        public const int Version = 2;
+        public const int Version = 3;
         public const int MaxAttempts = 100;
         /// <summary>m: shallower water counts as land in the checks (3 m, the bot's limit on flat water, + 1.5 m waves).</summary>
         public const float Shallow = 4.5f;
@@ -208,10 +216,19 @@ namespace SailSim
         /// </summary>
         public static string Check(RaceMapDefinition map, float shallow = Shallow)
         {
-            var field = new IslandManager.Field(map.islands, map.seabedDepth, map.land);
+            return CheckWith(map, new IslandManager.Field(map.islands, map.seabedDepth, map.land), shallow, null);
+        }
+
+        /// <summary>
+        /// Check with a field already made for the map (the generator's: its land made ready once). Its grid covers
+        /// the course (its marks and start slots, 120 m round), whatever other marks the map has, so it lies the same
+        /// from one call to the next and 'shallowCells' can carry its depths while the islands and land stay the same.
+        /// </summary>
+        static string CheckWith(RaceMapDefinition map, IslandManager.Field field, float shallow, ShallowCells shallowCells)
+        {
             var plan = CoursePlan.FromMap(map);
             if (plan == null) return "course needs a start line first and a finish line last";
-            var grid = Grid.ForMap(map, field, shallow, 120f);
+            var grid = Grid.ForMap(map, field, shallow, 120f, true, shallowCells);
             StampMarks(grid, map);
             StampSolidHazards(grid, map);
             StampLandmarks(grid, map);
@@ -348,6 +365,21 @@ namespace SailSim
         // ================================================================== the checking grid
 
         /// <summary>Blocked cells (land or shallows, solid hazards, marks) on a 4 m grid, and A* across it.</summary>
+        /// <summary>A grid's cells (0 unknown, 1 deep enough, 2 shallow), kept while grids of the same place are asked for.</summary>
+        sealed class ShallowCells
+        {
+            public sbyte[] v;
+            Vector2 _origin;
+            int _w, _h;
+            /// <summary>Ready for a grid at origin of w x h cells (cleared if it was another's).</summary>
+            public void For(Vector2 origin, int w, int h)
+            {
+                if (v != null && origin == _origin && w == _w && h == _h) return;
+                _origin = origin; _w = w; _h = h;
+                v = new sbyte[w * h];
+            }
+        }
+
         sealed class Grid
         {
             public const float Cell = 4f;
@@ -360,7 +392,7 @@ namespace SailSim
             readonly List<int> _heapIdx = new List<int>();
             readonly List<float> _heapKey = new List<float>();
 
-            Grid(Rect r, IslandManager.Field field, float shallow)
+            Grid(Rect r, IslandManager.Field field, float shallow, ShallowCells cache = null)
             {
                 _origin = new Vector2(r.xMin, r.yMin);
                 _w = Mathf.Max(2, Mathf.CeilToInt(r.width / Cell));
@@ -370,15 +402,21 @@ namespace SailSim
                 _g = new float[n];
                 _closed = new int[n];
                 _seen = new int[n];
+                if (cache != null) cache.For(_origin, _w, _h);
                 for (int j = 0; j < _h; j++)
                     for (int i = 0; i < _w; i++)
                     {
                         Vector2 p = Centre(i, j);
-                        _blocked[j * _w + i] = field.Depth(p.x, p.y) < shallow;
+                        int k = j * _w + i;
+                        if (cache == null) { _blocked[k] = field.Depth(p.x, p.y) < shallow; continue; }
+                        if (cache.v[k] == 0) cache.v[k] = (sbyte)(field.Depth(p.x, p.y) < shallow ? 2 : 1);
+                        _blocked[k] = cache.v[k] == 2;
                     }
             }
 
-            public static Grid ForMap(RaceMapDefinition map, IslandManager.Field field, float shallow, float margin)
+            /// <summary>The course's grid round all the map's marks, or with 'courseOnly' round the course's (see CheckWith).</summary>
+            public static Grid ForMap(RaceMapDefinition map, IslandManager.Field field, float shallow, float margin,
+                                      bool courseOnly = false, ShallowCells cache = null)
             {
                 float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
                 Action<Vector2> grow = p =>
@@ -386,10 +424,16 @@ namespace SailSim
                     x0 = Mathf.Min(x0, p.x); x1 = Mathf.Max(x1, p.x);
                     z0 = Mathf.Min(z0, p.y); z1 = Mathf.Max(z1, p.y);
                 };
-                foreach (MarkSpec m in map.marks) grow(m.Position);
+                HashSet<string> used = null;
+                if (courseOnly && map.course != null && map.course.Length > 0)
+                {
+                    used = new HashSet<string>();
+                    foreach (CourseWaypoint wp in map.course) { if (wp.markA != null) used.Add(wp.markA); if (wp.markB != null) used.Add(wp.markB); }
+                }
+                foreach (MarkSpec m in map.marks) if (used == null || used.Contains(m.id)) grow(m.Position);
                 foreach (Vector2 s in map.startSlots) grow(s);
                 if (x0 > x1) { x0 = z0 = -100f; x1 = z1 = 100f; }
-                return new Grid(Rect.MinMaxRect(x0 - margin, z0 - margin, x1 + margin, z1 + margin), field, shallow);
+                return new Grid(Rect.MinMaxRect(x0 - margin, z0 - margin, x1 + margin, z1 + margin), field, shallow, cache);
             }
 
             Vector2 Centre(int i, int j) { return _origin + new Vector2((i + 0.5f) * Cell, (j + 0.5f) * Cell); }
@@ -409,6 +453,20 @@ namespace SailSim
             }
 
             public bool[] Snapshot() { return (bool[])_blocked.Clone(); }
+
+            /// <summary>Blocks the cells within r of c where depth(x, z) is under shallow.</summary>
+            public void StampShallow(Vector2 c, float r, Func<float, float, float> depth, float shallow)
+            {
+                int i0, j0, i1, j1;
+                ToCell(c - new Vector2(r, r), out i0, out j0);
+                ToCell(c + new Vector2(r, r), out i1, out j1);
+                for (int j = Mathf.Max(0, j0); j <= Mathf.Min(_h - 1, j1); j++)
+                    for (int i = Mathf.Max(0, i0); i <= Mathf.Min(_w - 1, i1); i++)
+                    {
+                        Vector2 p = Centre(i, j);
+                        if ((p - c).sqrMagnitude <= r * r && depth(p.x, p.y) < shallow) _blocked[j * _w + i] = true;
+                    }
+            }
             public void Restore(bool[] s) { _blocked = s; }
 
             public void StampCircle(Vector2 c, float r)
@@ -704,9 +762,11 @@ namespace SailSim
                 int marksBefore = _map.marks.Length;
                 if (_p.landmarks > 0f) PlaceLandmarks();
                 int marksLandmarks = _map.marks.Length;
+                if (_p.shoals > 0f) PlaceShoals();
+                int marksShoals = _map.marks.Length;
                 if (_p.navMarks > 0f) PlaceNavMarks();
                 if (_map.marks.Length > marksBefore || (_map.landmarks != null && _map.landmarks.Length > 0))
-                    KeepSailable(marksBefore, marksLandmarks);
+                    KeepSailable(marksBefore, marksLandmarks, marksShoals);
                 RecordFeatures();
                 Finish();
                 return _map;

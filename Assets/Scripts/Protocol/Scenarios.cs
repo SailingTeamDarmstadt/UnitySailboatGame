@@ -318,7 +318,7 @@ namespace SailSim.Protocol
                 .Add("marks", marks);
         }
 
-        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "nav_marks", "landmarks", "min_wind", "max_wind" };
+        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "nav_marks", "landmarks", "shoals", "min_wind", "max_wind" };
 
         /// <summary>options.generator: what MapGenerator makes (its seed is read by the caller).</summary>
         static MapGenParams GeneratorParams(Dictionary<string, object> g)
@@ -352,6 +352,7 @@ namespace SailSim.Protocol
             p.current = GenNumber(g, "current", 0, 2, p.current);
             p.navMarks = GenNumber(g, "nav_marks", 0, 1, p.navMarks);
             p.landmarks = GenNumber(g, "landmarks", 0, 1, p.landmarks);
+            p.shoals = GenNumber(g, "shoals", 0, 1, p.shoals);
             p.minWind = GenNumber(g, "min_wind", 2, 16, p.minWind);
             p.maxWind = GenNumber(g, "max_wind", 2, 16, p.maxWind);
             if (p.maxWind < p.minWind) throw new ProtocolError("bad_request", "options.generator: max_wind < min_wind");
@@ -436,7 +437,8 @@ namespace SailSim.Protocol
         /// </summary>
         public static JsonObject BuoyJson(MarkSpec m, object color, string kind)
         {
-            var o = new JsonObject().Add("east", m.x).Add("north", m.z).Add("color", color ?? MarkColor(m)).Add("radius", BuoyLook.MarkRadius(m));
+            // id: the mark's, as ground truth objects and features (a shoal's marked_by) name it
+            var o = new JsonObject().Add("id", m.id).Add("east", m.x).Add("north", m.z).Add("color", color ?? MarkColor(m)).Add("radius", BuoyLook.MarkRadius(m));
             o.Add("kind", kind ?? KindName(m.kind));
             BuoyLook l = BuoyLook.Of(m);
             if (l == null) return o;   // the committee boat

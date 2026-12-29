@@ -106,6 +106,12 @@ namespace SailSim
                     case "groyne_field":
                         o.Add("bank", f.bank).Add("count", f.count).Add("length", R1(f.length));
                         break;
+                    case "shoal":   // type bank, reef, spit, river_bank; outline: shallower than 2 m
+                        o.Add("type", f.side).Add("least_depth", Math.Round(f.depth, 1)).Add("length", R1(f.length)).Add("width", R1(f.width))
+                         .Add(f.side == "spit" ? "points_to" : "axis", Deg(f.bearing))
+                         .Add("tip", f.side == "spit" && f.points.Length > 0 ? Pt(f.points[0]) : null)
+                         .Add("rocks_awash", f.count).Add("marked_by", new List<object>(f.between));
+                        break;
                     default:   // island, islet, rock, rocks, island_chain, island_group, sandbar
                         o.Add("length", R1(f.length)).Add("width", R1(f.width)).Add("height", R1(f.height))
                          .Add("look", f.side.Length > 0 ? f.side : null).Add("count", f.count);

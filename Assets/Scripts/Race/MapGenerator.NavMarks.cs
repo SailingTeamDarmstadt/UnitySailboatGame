@@ -26,9 +26,14 @@ namespace SailSim
             /// </summary>
             void PlaceNavMarks()
             {
-                var nav = new NavPlacer(this, new SmallRng(Mix(_seed, 0x4E41564D + 7919 * (int)_setting + 104729 * (int)_template) ^ (uint)(_attempt * 0x2545F491)));
+                var nav = new NavPlacer(this, new SmallRng(NavSeed()));
                 nav.Run();
             }
+
+            uint NavSeed() { return Mix(_seed, 0x4E41564D + 7919 * (int)_setting + 104729 * (int)_template) ^ (uint)(_attempt * 0x2545F491); }
+
+            /// <summary>The map's IALA region, as PlaceNavMarks draws it (its stream's first draw), so all marks agree.</summary>
+            bool NavRegionB() { return new SmallRng(NavSeed()).Next01() < 0.3f; }
 
             sealed class NavPlacer
             {

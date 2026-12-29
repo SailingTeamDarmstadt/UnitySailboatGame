@@ -157,8 +157,12 @@ LandmarkSpec, LandmarkBuilder  // RaceMapDefinition.landmarks: lighthouses, pier
                     // ProtocolJson (loaded.landmarks), Solid (loaded.land), TreeClearings (IslandManager.treeClear);
                     // models in LandmarkModels.cs, one vertex coloured mesh each (LandmarkMeshes.cs)
 MapGenerator.NavMarks / .Landmarks  // PlaceNavMarks / PlaceLandmarks, each on a random stream of its own; then KeepSailable
-                    // runs the public Check (landmarks' solid parts included) and drops added buoys, then landmarks,
-                    // until it passes: the generator's own grid lies differently, so it can miss a gap a cell wide
+                    // runs the public Check (landmarks' solid parts included; its grid on a fixed 4 m lattice, cell depths
+                    // kept between calls): without added buoys first (a shoal or landmark in the way goes, each tried alone),
+                    // then the buoys back less the third nearest the legs at a time. The generator's own grid lies
+                    // differently, so it can miss a gap a cell wide; PlaceShoals checks stricter (6 m) for that reason
+MapGenerator.Shoals  // PlaceShoals (after landmarks, before nav marks): shoals = islands with IslandSpec.submerge,
+                    // with their marks (ids shoal-<n>-<k>); Check and KeepSailable treat them like islands
 MapFeatureSpec, MapFeatures  // RaceMapDefinition.features (MapGenerator.Features.cs, RecordFeatures: geometry
                     // only, no draws); ProtocolJson -> loaded.features
 GroundTruth         // (Sim/) segmentation, instance, depth and boxes for a camera (SailSimGT*.shaders; the water

@@ -192,6 +192,7 @@ namespace SailSim
                 foreach (IslandSpec s in map.islands)
                 {
                     if (s.name != null && s.name.StartsWith("Groyne")) continue;   // a jetty from the bank, not an island
+                    if (s.submerge > 0f || (s.name != null && s.name.StartsWith("Reef rock"))) continue;   // shallows, not islands
                     float gap = (new Vector2(s.x, s.z) - p).magnitude - s.radius * Mathf.Max(1f, s.stretch);
                     if (gap < bestGap) { bestGap = gap; best = s; }
                 }
@@ -216,6 +217,19 @@ namespace SailSim
             foreach (WhaleSpec h in map.whales) if (Near(h.center) < h.loopRadius + 20f) Add(seen, "whales");
             foreach (NpcRouteSpec n in map.npcRoutes)
                 if (MapGeometry.SegmentsCross(a, b, n.a, n.b)) Add(seen, "motorboat traffic");
+            // shoals by the marks that warn of them: their marks are "shoal-<n>-<k>" for the island "Shoal <n>"
+            if (map.islands != null)
+                foreach (IslandSpec s in map.islands)
+                {
+                    if (s.submerge <= 0f || s.name == null || !s.name.StartsWith("Shoal ")) continue;
+                    if (Near(new Vector2(s.x, s.z)) > s.radius * Mathf.Max(1f, s.stretch) + 40f) continue;
+                    string prefix = "shoal-" + s.name.Substring(6) + "-";
+                    MarkSpec mark = null;
+                    float md = float.MaxValue;
+                    foreach (MarkSpec m in map.marks)
+                        if (m.id != null && m.id.StartsWith(prefix) && Near(m.Position) < md) { md = Near(m.Position); mark = m; }
+                    Add(seen, mark != null ? "shallows marked by " + MarkLook(mark) : "shallows");
+                }
             if (seen.Count == 0) return null;
             string list = seen.Count == 1 ? seen[0] : string.Join(", ", seen.GetRange(0, seen.Count - 1).ToArray()) + " and " + seen[seen.Count - 1];
             return w.Pick("Watch out for " + list + " on the way.", "Expect " + list + " on this leg.", "Look out for " + list + ".");

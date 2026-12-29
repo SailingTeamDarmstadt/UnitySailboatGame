@@ -352,12 +352,25 @@ evaluating controllers on many different courses.
   places the generator made, recorded from its geometry (no random draws, so the maps are unchanged)
   for instructions: lake, arm, bay, cove, inlet (a "fjord" on rocky land), headland, peninsula, coast,
   river, river_bend, side_arm, narrows, channel, groyne_field, island, islet, rock, rocks, island_chain,
-  island_group, sandbar. Each has a unique `description` ("the wide bay south-west of the start", "the
+  island_group, sandbar, shoal. Each has a unique `description` ("the wide bay south-west of the start", "the
   second bend downstream of the start", "the eastern island of the chain of islands"), a short `name`,
   a position, an outline and fields of its kind (a bay's mouth and opening direction, a headland's tip,
   a river's centre line, flow and width, a bend's turn and inside bank, a side arm's entrances, the
   width of narrows and what they lie between, ...). Only features within about 2.5 km of the course;
   hand-made maps have none. Sent in `loaded.features`.
+- **Shoals** (`shoals`, `MapGenerator.Shoals.cs`): shallows under the water near the course, from a
+  stream of their own, each always with the marks that warn of it (IALA, the map's region): banks of
+  sand and reefs of rock in open water (an isolated danger mark on a small one, one to four cardinals
+  on the sides facing the course on a larger one; a reef has a few rocks awash), spits running out
+  from a shore (a cardinal off the tip), and banks along a river (lateral marks along their channel
+  side, buoyage upstream). A shoal is an island lowered as a whole (`IslandSpec.submerge`), its top
+  0.2 to 1.1 m under water: the keel (1.3 m) grounds on it, the router and `loaded.land` see it, and
+  it shows as lighter water only in clear water seen from above; murky or overcast, or from the deck,
+  the marks are what tells it. Feature kind `shoal` (named shoal, reef, spit or sandbank): `type`
+  (`bank`, `reef`, `spit`, `river_bank`), `least_depth`, `length`, `width`, `axis` (a spit's
+  `points_to` and `tip`), `rocks_awash`, `marked_by` (mark ids, as in `loaded.buoys` and ground truth),
+  and an outline where it is shallower than 2 m. `CourseInstruction` mentions one near a leg
+  ("shallows marked by the black and red pillar ...").
 - **Landmarks** (`landmarks`). Built things, from a stream of their own as well, suited to the
   setting (`LandmarkSpec`, `RaceMapDefinition.landmarks`, built by `LandmarkBuilder` as one
   procedural mesh each): lighthouses in six styles on headlands, islets and rocks, beacons on rocks,
@@ -499,7 +512,8 @@ About 17 ms more than `rgb` alone at 640 x 360 (mostly PNG encoding); `boxes` al
 (`Logs/Video/<map>-<camera>-gt/NNNNNN_seg.png`, `_inst.png`, `_depth.png`, `NNNNNN.json` with the
 camera pose and the objects, and `classes.json`).
 
-`MapGenerator.Version` goes up whenever the same seed and parameters start giving a different map.
+`MapGenerator.Version` goes up whenever the same seed and parameters start giving a different map
+(3: shoals; 2: buoys, landmarks, features; maps with `variety` 0 are the same in all three).
 Record it with the seed and parameters of every training episode.
 
 ## Islands (random map)
@@ -574,11 +588,11 @@ What it serves:
   maps"). By default it uses the `load`'s seed, so a new `load` with another seed gives another map,
   and a `reset` changes only the weather. `options.generator` sets `seed` (a fixed map for any
   weather seed), `setting` (`open`, `lake`, `river`, `coast` or `any`), `template`, `size`, `islands`, `variety`,
-  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `nav_marks`, `landmarks`, `min_wind` and `max_wind`.
+  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `nav_marks`, `landmarks`, `shoals`, `min_wind` and `max_wind`.
   `options.appearance` sets the look (see "Appearance"); `loaded.appearance` then says what was drawn
   (`seed`, `weather`, `time_of_day`, `sun_elevation`, `sun_azimuth`, `cloud_cover`, `visibility`,
   `haze`, `rain`, `water_color`, `water_rgb`, `turbidity`, `exposure`). `loaded.buoys` entries add
-  `kind` (`port_hand`, `starboard_hand`, `cardinal_north` ... `cardinal_west`, `isolated_danger`,
+  `id` (the mark's), `kind` (`port_hand`, `starboard_hand`, `cardinal_north` ... `cardinal_west`, `isolated_danger`,
   `safe_water`, `special`, `mooring`, `fishing_float`, `channel_pole`, `racing_mark`, the course kinds;
   `buoy` for a scenario's), `shape`, `colors` (top to bottom), `stripes`, `topmark`, `number`, `flag`,
   `height`, `region` (lateral marks) and `description` ("red can number 4"); `color` is the first

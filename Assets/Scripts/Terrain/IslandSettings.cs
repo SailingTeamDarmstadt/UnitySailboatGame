@@ -53,6 +53,7 @@ namespace SailSim
         public bool trees = true;
         public IslandKind kind = IslandKind.Classic;   // landform and colours; Classic = as before
         public int lookSeed = 0;           // colours of a non-classic island (0: from seed); pieces of one island share it
+        public float submerge = 0f;        // > 0: the whole island lies this much lower, a shoal with its top under water
 
         public IslandSpec() { }
 

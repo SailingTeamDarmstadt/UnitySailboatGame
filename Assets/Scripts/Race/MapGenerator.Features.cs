@@ -60,6 +60,7 @@ namespace SailSim
                     else if (_setting == MapSetting.Lake) LakeFeatures();
                     else if (_setting == MapSetting.Coast) CoastFeatures();
                     IslandFeatures();
+                    ShoalFeatures();
                     MergeGroynes();
                     Describe();
                     DescribeMembers();

@@ -927,6 +927,7 @@ namespace SailSim
                 public float current = 1f;
                 public float navMarks = -1f;
                 public float landmarks = -1f;
+                public float shoals = -1f;
                 public bool arcade = true;
                 public float minWind = 5f;
                 public float maxWind = 9f;
@@ -1013,6 +1014,7 @@ namespace SailSim
                     generator.current = g.current;
                     generator.navMarks = g.navMarks;
                     generator.landmarks = g.landmarks;
+                    generator.shoals = g.shoals;
                     generator.arcade = g.arcade;
                     generator.minWind = g.minWind;
                     generator.maxWind = g.maxWind;

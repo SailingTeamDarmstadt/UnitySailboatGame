@@ -92,6 +92,7 @@ namespace SailSim
             public float cx, cz;        // centre
             public float radius;        // mean waterline radius R
             public float height;        // peak scale H
+            public float submerge;      // the whole surface lies this much lower (a shoal), 0 for an island
             public float shelf;         // width of the shelving zone outside the coast (m)
             public float reach;         // beyond this distance from centre the island contributes nothing
             public float a2, p2, a3, p3, a5, p5, a7, p7;   // coastline harmonics
@@ -328,6 +329,13 @@ namespace SailSim
         ///       n = two-octave value noise in [0,1] at (d/noiseScale) offset per island
         /// </summary>
         static float IslandHeight(ref Island s, float px, float pz, float seabed)
+        {
+            float h = SurfaceHeight(ref s, px, pz, seabed);
+            // a shoal: the same landform, lowered as a whole, never below the sea bed
+            return s.submerge > 0f ? Mathf.Max(-seabed, h - s.submerge) : h;
+        }
+
+        static float SurfaceHeight(ref Island s, float px, float pz, float seabed)
         {
             float dx = px - s.cx;
             float dz = pz - s.cz;
@@ -865,6 +873,7 @@ namespace SailSim
                 isl.cz = sp.z;
                 isl.radius = R;
                 isl.height = Mathf.Max(0.5f, sp.height);
+                isl.submerge = Mathf.Max(0f, sp.submerge);
                 isl.shelf = (60f + 0.8f * R) * Mathf.Max(0.2f, sp.shelfScale);
                 // up to 1 as before; beyond (up to 3) the low harmonics grow most: bays and headlands, not spikes
                 float rough = Mathf.Clamp(sp.roughness, 0f, 3f);
@@ -1162,7 +1171,8 @@ namespace SailSim
             mc.convex = false;
             mc.sharedMesh = col;
 
-            if (isl.kind != IslandKind.Classic)
+            if (isl.submerge > 0f) { }        // a shoal: nothing grows or stands on it
+            else if (isl.kind != IslandKind.Classic)
             {
                 if (decorations) BuildLookDecor(index, go.transform, ref treesLeft);
             }
