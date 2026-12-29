@@ -46,7 +46,7 @@ namespace SailSim
     /// colliders and GetTerrainHeight all evaluate that same function.
     /// Keep this GameObject at the world origin with identity transform (Awake enforces it).
     /// </summary>
-    public class IslandManager : MonoBehaviour
+    public partial class IslandManager : MonoBehaviour
     {
         public static IslandManager Instance { get; private set; }
 
@@ -68,6 +68,12 @@ namespace SailSim
         /// (only settings.seabedDepth still applies). Call Rebuild() after changing it.
         /// </summary>
         public IslandSpec[] authored;
+
+        /// <summary>
+        /// Use <see cref="authored"/> even when it is empty (no islands at all): set for race maps, whose
+        /// island list is the whole truth, so a map without islands does not get the random layout.
+        /// </summary>
+        public bool authoredOnly;
 
         struct Island
         {
@@ -165,6 +171,7 @@ namespace SailSim
         void OnDestroy()
         {
             ClearObjects();
+            RemoveRiverFlow();
             if (_mat != null) Destroy(_mat);
             if (_seabedTex != null) Destroy(_seabedTex);
             if (Instance == this)
@@ -201,6 +208,13 @@ namespace SailSim
 
         float Height(float x, float z)
         {
+            float best = IslandsHeight(x, z);
+            return _land != null ? Mathf.Max(best, _land.Height(x, z, _seabed)) : best;
+        }
+
+        /// <summary>The highest of the islands alone (without the land); with no land, <see cref="Height"/> itself.</summary>
+        float IslandsHeight(float x, float z)
+        {
             float best = -_seabed;
             for (int i = 0; i < _islands.Length; i++)
             {
@@ -220,7 +234,7 @@ namespace SailSim
         float MeshHeight(int index, float x, float z)
         {
             if (_islands[index].kind != IslandKind.Classic) return IslandHeight(ref _islands[index], x, z, _seabed);
-            if (!_anyLook) return Height(x, z);
+            if (!_anyLook) return IslandsHeight(x, z);
             float best = -_seabed;
             for (int i = 0; i < _islands.Length; i++)
             {
@@ -531,6 +545,7 @@ namespace SailSim
             if (settings == null) settings = new IslandSettings();
 
             _seabed = Mathf.Max(1f, settings.seabedDepth);
+            _land = LandUsed(land) ? new LandRt(land) : null;
             GenerateLayout();
             _anyLook = false;
             for (int i = 0; i < _islands.Length; i++) _anyLook |= _islands[i].kind != IslandKind.Classic;
@@ -541,7 +556,9 @@ namespace SailSim
             _lookTreesLeft = Mathf.Max(0, maxLookTrees);
             for (int i = 0; i < _islands.Length; i++)
                 BuildIsland(i, ref treesLeft);
+            BuildLand();
             BakeSeabed();
+            SetupRiverFlow();
         }
 
         /// <summary>
@@ -551,13 +568,20 @@ namespace SailSim
         /// </summary>
         void BakeSeabed()
         {
-            if (_islands.Length == 0)
+            if (_islands.Length == 0 && _land == null)
             {
                 Shader.SetGlobalVector(IdSeabedRect, Vector4.zero);
                 return;
             }
             float minX = float.MaxValue, minZ = float.MaxValue, maxX = float.MinValue, maxZ = float.MinValue;
-            for (int i = 0; i < _islands.Length; i++)
+            if (_land != null)
+            {
+                // the water round the course (the land's centre); beyond it the water is drawn as deep, which far off is fine
+                float r = Mathf.Min(Mathf.Clamp(_land.spec.extent, 300f, 4000f), 1100f);
+                minX = _land.spec.centre.x - r; maxX = _land.spec.centre.x + r;
+                minZ = _land.spec.centre.y - r; maxZ = _land.spec.centre.y + r;
+            }
+            else for (int i = 0; i < _islands.Length; i++)
             {
                 float r = _islands[i].reach * Mathf.Max(1f, _islands[i].stretch) + 4f;
                 minX = Mathf.Min(minX, _islands[i].cx - r); maxX = Mathf.Max(maxX, _islands[i].cx + r);
@@ -644,7 +668,8 @@ namespace SailSim
         void GenerateLayout()
         {
             _islands = new Island[0];
-            if (authored != null && authored.Length > 0)
+            // with land, the map's islands are all there is (none is none, not the random layout)
+            if (authoredOnly || (authored != null && authored.Length > 0) || _land != null)
             {
                 GenerateAuthoredLayout();
                 return;
@@ -758,22 +783,50 @@ namespace SailSim
         {
             readonly Island[] _fieldIslands;
             readonly float _fieldSeabed;
+            readonly LandRt _fieldLand;
 
-            public Field(IslandSpec[] specs, float seabedDepth)
+            public Field(IslandSpec[] specs, float seabedDepth, LandSpec land = null)
             {
                 _fieldIslands = AuthoredLayout(specs);
                 _fieldSeabed = Mathf.Max(1f, seabedDepth);
+                _fieldLand = LandUsed(land) ? new LandRt(land) : null;
             }
+
+            /// <summary>As above, with the land of another field (made ready once: a long coast or river takes a while).</summary>
+            public Field(IslandSpec[] specs, float seabedDepth, Field landOf)
+            {
+                _fieldIslands = AuthoredLayout(specs);
+                _fieldSeabed = Mathf.Max(1f, seabedDepth);
+                _fieldLand = landOf != null ? landOf._fieldLand : null;
+            }
+
+            public bool HasLand { get { return _fieldLand != null; } }
 
             public float Height(float x, float z)
             {
-                float best = -_fieldSeabed;
+                float best = _fieldLand != null ? _fieldLand.Height(x, z, _fieldSeabed) : -_fieldSeabed;
                 for (int i = 0; i < _fieldIslands.Length; i++)
                 {
                     float h = IslandHeight(ref _fieldIslands[i], x, z, _fieldSeabed);
                     if (h > best) best = h;
                 }
                 return best;
+            }
+
+            /// <summary>The land's water: &gt; 0 m inside it (from the shore), &lt; 0 m inland; +inf with no land (all sea).</summary>
+            public float LandWater(float x, float z)
+            {
+                return _fieldLand != null ? _fieldLand.Water(x, z) : float.PositiveInfinity;
+            }
+
+            RiverFlow _fieldFlow;
+
+            /// <summary>The river current at (x, z), m/s (x and z); zero without a flowing channel.</summary>
+            public Vector2 Current(float x, float z)
+            {
+                if (_fieldLand == null || !_fieldLand.HasFlow) return Vector2.zero;
+                if (_fieldFlow == null) _fieldFlow = new RiverFlow(_fieldLand, Height, _fieldSeabed);
+                return _fieldFlow.CurrentAt(new Vector2(x, z));
             }
 
             /// <summary>Water depth at (x, z), 0 on land.</summary>

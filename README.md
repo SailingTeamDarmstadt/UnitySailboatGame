@@ -87,7 +87,7 @@ depending on how the whales and motorboats happen to line up with it.
 How it gets round:
 
 - **Route**: a grid over the course marks islands and shallows (deeper with bigger waves),
-  whirlpools, rock spires, the barrel field and marks as blocked; A* (`CourseRouter`), costed for
+  whirlpools, rocks, the barrel field and marks as blocked; A* (`CourseRouter`), costed for
   the wind (beating takes about twice as long), finds the way round them, and the bot steers for
   the farthest point of it in sight. Where a map has autopilot via-points (`CourseWaypoint.autopilotVia`;
   on Island Sprint round the north end of the barrel field and, on leg 4, between the whirlpool and
@@ -189,7 +189,7 @@ each mark needs a gybe.
 - **Power-ups**: five spinning cyan gems over a glowing ring, each 15-20 m off the direct line.
   Touch one for a single kick of +3.5 m/s along the bow (capped at 17.5 kn, "BOOST!" in the HUD);
   it is then gone for everyone until the restart.
-- **Rock spires**: a cluster of jagged rocks (4-12 m high) on the line just after Mark 2. Solid.
+- **Rocks**: a cluster of rocks awash (weathered boulders 1-4 m out of the water) on the line just after Mark 2. Solid.
 - **Motor traffic** on fixed loops, none of it gives way: a motorboat across leg 1 after the
   start, a jet ski at the Narrows entrance, a patrol boat at the Narrows exit, a fishing boat
   across legs 2 and 3 and a slow ferry turning just after the Needle.
@@ -267,15 +267,46 @@ evaluating controllers on many different courses.
   `triangle` (beat, two reaches round a wing mark, reach to the finish), `slalom` (reaches and
   runs only, a gybe at every mark, like Island Sprint), `random` (2-5 legs in any direction), or
   `any` (one of these, from the seed).
+- **Settings** (`MapGenParams.setting`): where the course is sailed. `open` (the default) is open
+  water with islands, the maps every seed has always given. The others put land round the water
+  (`RaceMapDefinition.land`, a `LandSpec`: see below):
+  - `lake`: land all round. The lake is one oval round the course, a long and gently bent finger
+    lake, or lobes round the marks and legs (bays between them), with up to four arms and bays
+    reaching into the land; 50-450 m of water beyond the course's corridors. Islands as on open water.
+  - `river`: a river 80-340 m wide, straight, winding or meandering (a sine-generated curve with a
+    slow wobble), its width varying along it. The course follows the river: `windward_leeward` is
+    laid in a wind along the river (a beat up, the run back down through the start line to a mark
+    or gate below it, on down to the finish), `slalom` in a wind across it (marks alternating
+    sides), the other templates take any wind (marks along the river, half the time up and back).
+    `islands` sets what is in the river: islands in mid-stream (the river widens round them),
+    islands in side arms, sandbars on the inside of bends, and groyne fields (rows of short rock
+    jetties from one or both banks on straight stretches). The water is 6-16 m deep. The river flows,
+    one way or the other: 0.3-1.2 m/s in mid-stream (at most 15 % of `minWind`, times `current`),
+    faster where it narrows, slacker in the shallows by the banks and in the lee of islands and
+    groynes, about half as fast in side arms. It moves the boats as the whirlpools do
+    (`EnvironmentManager.GetSurfaceCurrent`); `IslandManager.GetRiverCurrent` reads it.
+  - `coast`: land on one side, the open sea on the other. The coastline swings in bays and points,
+    may wrap round the course in a bay or reach out in a headland, and has inlets (fjords on a
+    rocky coast); islands offshore.
+  - `any`: one of the four, from the seed.
+
+  The land has a look of its own (green, mixed, rocky with cliffs and mountains behind, or low and
+  sandy with dunes and heath), banks or beaches and cliffs in stretches along the shore (their
+  height and edge varying along it), hills rising close behind, sometimes mountains further off,
+  and trees. Sea coasts are cliffed more often and higher than lake shores. Lake and coast shores
+  that are rocky (some mixed or green ones too) have rocks and sea stacks just off them. With land
+  round the water the islands take a look whatever `looks` says, mostly the land's own. Whales stay out of lakes and rivers, whirlpools out of lakes.
 - **Parameters** (`MapGenParams`): `size` (leg length scale, 0.4-2.5; 1 means legs of about
   130-420 m), `islands` and `hazards` (0-1 each; 1 is about Island Sprint's amount), `variety`
-  and `looks` (0-1 each, see below), `arcade` (the boat), `minWind` / `maxWind` (m/s).
+  and `looks` (0-1 each, see below), `current` (a river's current, 0-2 times the one drawn from the
+  seed), `arcade` (the boat), `minWind` / `maxWind` (m/s). A map's islands are all it has: with
+  `islands` 0 there are none (the random layout of `"map": "random"` is not added).
 - **Variety.** With `variety` 0 (the default) the islands are rounded blobs of 12-110 m, kept well
   clear of the legs: the maps every seed has always given. Above 0 the islands round the course are
   drawn as features of every size and shape: single islands from 5 m rocks to 170 m (round to
   6 times as long as wide, smooth to ragged), scatters of rocks, winding chains (joined into long,
   bent islands or with straits between), crescents round a bay, big islands with peninsulas,
-  channels (two long islands with a 25-80 m passage), and sometimes a mainland coast beyond the
+  channels (two long, ragged islands of different sizes with a 25-80 m passage between), and sometimes a mainland coast beyond the
   course. Land comes nearer the legs (the A* check still keeps every leg sailable). Coasts can be
   bent by noise (`IslandSpec.warp`: hooks, inlets, irregular bays) and be rougher (`roughness` up
   to 3). Overlapping pieces are one island: the terrain is the highest of them.
@@ -311,24 +342,36 @@ evaluating controllers on many different courses.
   per course element. The protocol sends all three in `loaded.instruction` for built-in and generated
   maps, and `VideoRecorder` writes them next to its videos (`<map>-instruction.txt`).
 
-To play one, use `-sailsim-map generated -sailsim-map-seed 7` or the config file:
+To play one, use `-sailsim-map generated -sailsim-map-seed 7` (and `-sailsim-map-setting river` for
+a setting other than open water) or the config file:
 
 ```json
 "map": "generated", "mapSeed": 7,
-"generator": { "template": "any", "size": 1, "islands": 0.5, "variety": 0, "looks": 0, "hazards": 0.5,
-               "arcade": true, "minWind": 5, "maxWind": 9 }
+"generator": { "setting": "open", "template": "any", "size": 1, "islands": 0.5, "variety": 0, "looks": 0,
+               "hazards": 0.5, "current": 1, "arcade": true, "minWind": 5, "maxWind": 9 }
 ```
+
+**Land** (`LandSpec`, `Assets/Scripts/Terrain/LandSpec.cs`): land everywhere, with the water carved
+out of it by lake basins (island-like outlines), channels (a polyline with a half width per point:
+rivers, finger lakes) and seas (the water short of a coastline given as offsets along it). The water
+is their union, blended where two meet; islands stand in it, and an island touching the shore joins
+it (headlands, groynes). The land is one more term of the island height function, so meshes,
+colliders, `GetWaterDepth`, the land mask and `MapGenerator.Check` agree. It is built as 200 m tiles
+round the course (2.2 km each way), with cells of 2.5 m near the water to 20 m far off (skirts hide
+the steps between them), and colliders near the water only. A map without land (every open-water
+map, and every hand-made one) is built exactly as before.
 
 The map is laid for its own wind direction, which it sets unless the config file sets the
 wind. **N** in game loads the next seed. Over the protocol, use scenario `generated` (see below).
 
-Batch check: generates 50 seeds per template, checks each one is deterministic and passes `Check`,
+Batch check: generates 50 seeds per template (`-mapgen-setting lake` and so on for the other settings),
+checks each one is deterministic and passes `Check`,
 logs attempts and timing, and draws charts of the first few to `Logs/MapGen/` (also in the menu:
 **SailSim → Generate Test Maps**):
 
 ```sh
 Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Run \
-  -mapgen-count 200 -mapgen-islands 1 -mapgen-variety 1 -mapgen-looks 1 -mapgen-hazards 1 -logFile mapgen.log
+  -mapgen-count 200 -mapgen-setting open -mapgen-islands 1 -mapgen-variety 1 -mapgen-looks 1 -mapgen-hazards 1 -logFile mapgen.log
 grep '^MAPGEN' mapgen.log
 ```
 
@@ -428,7 +471,10 @@ What it serves:
   their courses and start slots, and `generated`: a map from `MapGenerator` (see "Generated
   maps"). By default it uses the `load`'s seed, so a new `load` with another seed gives another map,
   and a `reset` changes only the weather. `options.generator` sets `seed` (a fixed map for any
-  weather seed), `template`, `size`, `islands`, `variety`, `looks`, `hazards`, `min_wind` and `max_wind`. The wind
+  weather seed), `setting` (`open`, `lake`, `river`, `coast` or `any`), `template`, `size`, `islands`, `variety`,
+  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `min_wind` and `max_wind`. Each
+  boat's state also carries `current` (`{east, north}`, m/s: the surface current at the boat, of a river or a
+  whirlpool; a field the spec's clients ignore until they know it). The wind
   direction is the map's own. `loaded` returns its course, buoys, hazards and land mask as for
   the other maps. Inline scenarios (the scenario YAML as JSON, named by `load.name`,
   else `"inline"`) on one of those maps (`"map": "generated"`: the generated world for
@@ -443,7 +489,7 @@ What it serves:
   `buoys`, which are spawned as floating marks (green: a cone, any other colour: a can in that
   colour). They are solid, the built-in bot steers round them, and touching one is a `collision`
   with `other: "buoy"`, not a mark touch.
-- **Hazards**: `loaded.hazards` lists the static hazards of the world as built: rock spires
+- **Hazards**: `loaded.hazards` lists the static hazards of the world as built: rocks
   (`"rock"`, radius 1.25 × the spire's radius, its widest at the waterline) and barrels
   (`"barrel"`, at their anchors, radius: the collider plus the drift circle). Island Sprint has 7
   rocks and 27 barrels; Archipelago none. Whales, motorboats and whirlpools move and are not

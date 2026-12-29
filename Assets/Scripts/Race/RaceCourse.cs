@@ -104,14 +104,14 @@ namespace SailSim
         public float radius = 4f;          // m, pick-up distance from the boat's centre
     }
 
-    /// <summary>Jagged rock spires sticking out of the water (seeded), solid.</summary>
+    /// <summary>A cluster of rocks awash: weathered boulders 1-4 m above the water (seeded), solid.</summary>
     [Serializable]
     public class RockClusterSpec
     {
         public Vector2 center;
-        public float radius = 10f;         // m, spires are spread within this
+        public float radius = 10f;         // m, the rocks are spread within this
         public int count = 7;
-        public float minHeight = 4f;       // m above the water
+        public float minHeight = 4f;       // the boulders' build: taller for their width with more (4-13; they stand 1-4 m out of the water)
         public float maxHeight = 12f;
         public int seed = 1;
     }
@@ -196,7 +196,7 @@ namespace SailSim
         public float windSpeed = 0f;
         /// <summary>Boat performance for this map; null keeps the realistic boat.</summary>
         public BoatTuning tuning;
-        /// <summary>Action on the course: barrels, speed power-ups, motorboats crossing, rock spires.</summary>
+        /// <summary>Action on the course: barrels, speed power-ups, motorboats crossing, rocks.</summary>
         public BarrelFieldSpec[] barrelFields = new BarrelFieldSpec[0];
         public BoostPickupSpec[] boostPickups = new BoostPickupSpec[0];
         public NpcRouteSpec[] npcRoutes = new NpcRouteSpec[0];
@@ -204,6 +204,8 @@ namespace SailSim
         public WhaleSpec[] whales = new WhaleSpec[0];
         public WhirlpoolSpec[] whirlpools = new WhirlpoolSpec[0];
         public WindPatchSpec[] windPatches = new WindPatchSpec[0];
+        /// <summary>Land round the water (lakes, rivers, coasts); none (no water shapes in it) = the open sea.</summary>
+        public LandSpec land;
 
         public Vector3 StartPosition(int slot)
         {

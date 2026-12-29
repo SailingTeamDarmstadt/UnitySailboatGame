@@ -15,7 +15,7 @@ namespace SailSim.EditorTools
     /// Logs/MapGen/ (land, shallows, course, hazards). Also checks the hand-made maps pass the same check.
     ///
     ///   Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Run \
-    ///     [-mapgen-count 50] [-mapgen-charts 4] [-mapgen-islands 0.5] [-mapgen-hazards 0.5] -logFile mapgen.log
+    ///     [-mapgen-count 50] [-mapgen-charts 4] [-mapgen-setting open|lake|river|coast] [-mapgen-islands 0.5] [-mapgen-hazards 0.5] -logFile mapgen.log
     ///   grep '^MAPGEN' mapgen.log
     /// </summary>
     public static class MapGenTest
@@ -45,8 +45,12 @@ namespace SailSim.EditorTools
                     for (int seed = 0; seed < count; seed++)
                     {
                         var p = new MapGenParams { template = t, islands = islands, variety = variety, looks = looks, hazards = 0f };
-                        // the islands' newer fields at their defaults (warp 0, kind Classic, lookSeed 0) are left out, so maps compare by their old values
-                        string json = JsonUtility.ToJson(MapGenerator.Generate(seed, p)).Replace(",\"warp\":0.0", "").Replace(",\"kind\":0,\"lookSeed\":0", "");
+                        // the islands' newer fields at their defaults (warp 0, kind Classic, lookSeed 0) and an empty land are left out,
+                        // so maps compare by their old values
+                        RaceMapDefinition gm = MapGenerator.Generate(seed, p);
+                        string json = JsonUtility.ToJson(gm).Replace(",\"warp\":0.0", "").Replace(",\"kind\":0,\"lookSeed\":0", "");
+                        if (gm.land == null || (gm.land.basins.Length == 0 && gm.land.channels.Length == 0 && gm.land.seas.Length == 0))
+                            json = System.Text.RegularExpressions.Regex.Replace(json, ",\"land\":\\{.*\"seas\":\\[\\]\\}", "");
                         using (var sha = System.Security.Cryptography.SHA1.Create())
                             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2} {3}", islands, MapGenParams.TemplateName(t), seed,
                                 BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(json))).Replace("-", "")));
@@ -64,6 +68,10 @@ namespace SailSim.EditorTools
             float variety = Arg("-mapgen-variety", 0f);
             float looks = Arg("-mapgen-looks", 0f);
             float hazards = Arg("-mapgen-hazards", 0.5f);
+            MapSetting setting = MapSetting.Open;
+            string settingName = StrArg("-mapgen-setting");
+            if (settingName != null && !MapGenParams.TryParseSetting(settingName, out setting)) Log("unknown setting '" + settingName + "', using open");
+            string tag = setting == MapSetting.Open ? "" : MapGenParams.SettingName(setting) + "_";
             Directory.CreateDirectory(OutDir);
             int failures = 0;
 
@@ -76,7 +84,7 @@ namespace SailSim.EditorTools
             CourseTemplate[] templates = { CourseTemplate.WindwardLeeward, CourseTemplate.Triangle, CourseTemplate.Slalom, CourseTemplate.Random };
             foreach (CourseTemplate t in templates)
             {
-                var p = new MapGenParams { template = t, islands = islands, variety = variety, looks = looks, hazards = hazards };
+                var p = new MapGenParams { template = t, setting = setting, islands = islands, variety = variety, looks = looks, hazards = hazards };
                 double totalMs = 0, maxMs = 0;
                 int totalAttempts = 0, maxAttempts = 0, fallbacks = 0, islandsSum = 0, hazardsSum = 0;
                 for (int seed = 0; seed < count; seed++)
@@ -102,7 +110,7 @@ namespace SailSim.EditorTools
                         Log(string.Format(CultureInfo.InvariantCulture,
                             "map {0} seed={1} attempts={2} ms={3:0} islands={4} hazards={5} deterministic={6} check={7} | {8}",
                             MapGenParams.TemplateName(t), seed, attempts, ms, m.islands.Length, nHaz, a == b, why ?? "ok", m.description));
-                    if (seed < charts) Chart(m, Path.Combine(OutDir, MapGenParams.TemplateName(t) + "_" + seed + ".png"));
+                    if (seed < charts) Chart(m, Path.Combine(OutDir, tag + MapGenParams.TemplateName(t) + "_" + seed + ".png"));
                     if (seed < charts && looks > 0f)
                         foreach (IslandSpec s in m.islands)
                             Log(string.Format(CultureInfo.InvariantCulture, "  island {0} {1} seed={2} kind={3} x={4:0} z={5:0} r={6:0} h={7:0.#} stretch={8:0.0}",
@@ -123,6 +131,14 @@ namespace SailSim.EditorTools
         }
 
         static void Log(string s) { Debug.Log("MAPGEN " + s); }
+
+        static string StrArg(string name)
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i] == name) return args[i + 1];
+            return null;
+        }
 
         static float Arg(string name, float def)
         {
@@ -147,7 +163,7 @@ namespace SailSim.EditorTools
             x0 -= margin; z0 -= margin; x1 += margin; z1 += margin;
             int w = Mathf.Min(1400, Mathf.CeilToInt((x1 - x0) / mpp)), h = Mathf.Min(1400, Mathf.CeilToInt((z1 - z0) / mpp));
             float sx = (x1 - x0) / w, sz = (z1 - z0) / h;
-            var field = new IslandManager.Field(m.islands, m.seabedDepth);
+            var field = new IslandManager.Field(m.islands, m.seabedDepth, m.land);
             var px = new Color32[w * h];
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++)
@@ -163,6 +179,16 @@ namespace SailSim.EditorTools
             tex.SetPixels32(px);
             Func<Vector2, Vector2> P = v => new Vector2((v.x - x0) / sx, (v.y - z0) / sz);
 
+            // the river current: an arrow every 40 m, 25 m long per m/s, pointing down-stream
+            for (float az = z0 + 20f; az < z1; az += 40f)
+                for (float ax = x0 + 20f; ax < x1; ax += 40f)
+                {
+                    Vector2 cur = field.Current(ax, az);
+                    if (cur.sqrMagnitude < 0.01f) continue;
+                    Vector2 a0 = new Vector2(ax, az), a1 = a0 + cur * 25f;
+                    Line(tex, P(a0), P(a1), new Color(0.75f, 0.95f, 1f));
+                    Circle(tex, P(a1), 1.2f, new Color(0.75f, 0.95f, 1f), true);
+                }
             foreach (WindPatchSpec wp in m.windPatches) Circle(tex, P(wp.center), wp.radius / sx, wp.factor > 1f ? new Color(0.1f, 0.15f, 0.35f) : new Color(0.8f, 0.9f, 0.95f), false);
             foreach (WhirlpoolSpec wh in m.whirlpools) Circle(tex, P(wh.center), wh.radius / sx, new Color(0.4f, 0.1f, 0.6f), false);
             foreach (BarrelFieldSpec b in m.barrelFields)

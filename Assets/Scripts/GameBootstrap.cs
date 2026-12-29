@@ -101,6 +101,7 @@ namespace SailSim
         public const string ModeArg = "-sailsim-mode";
         public const string BotArg = "-sailsim-bot";
         public const string MapSeedArg = "-sailsim-map-seed";
+        public const string MapSettingArg = "-sailsim-map-setting";
 
         // Per-player layers in split screen (water grid, rounding arrows); each camera hides the other player's.
         const int WaterLayerP1 = 29;
@@ -203,6 +204,13 @@ namespace SailSim
             int seedValue;
             if (seedArg != null && int.TryParse(seedArg, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out seedValue))
                 mapSeed = seedValue;
+            string settingArg = CommandLineValue(MapSettingArg);
+            if (settingArg != null)
+            {
+                MapSetting st;
+                if (MapGenParams.TryParseSetting(settingArg, out st)) generator.setting = st;
+                else Debug.LogWarning("SailSim: unknown map setting '" + settingArg + "' (use open, lake, river, coast or any)");
+            }
             string modeArg = CommandLineValue(ModeArg);
             if (modeArg != null)
             {
@@ -238,6 +246,8 @@ namespace SailSim
                     Environment.MarkDirty();
                 }
                 Islands.authored = RaceMap.islands;
+                Islands.authoredOnly = true;
+                Islands.land = RaceMap.land;
                 Islands.settings.seabedDepth = RaceMap.seabedDepth;
                 Islands.settings.maxHeight = RaceMap.maxIslandHeight;
                 startPosition = RaceMap.StartPosition(0);
@@ -389,6 +399,8 @@ namespace SailSim
             Environment.MarkDirty();
             RaceMap = s.map;
             Islands.authored = RaceMap.islands;
+            Islands.authoredOnly = true;
+            Islands.land = RaceMap.land;
             Islands.settings.seabedDepth = RaceMap.seabedDepth;
             Islands.settings.maxHeight = RaceMap.maxIslandHeight;
             islandsGo.SetActive(true);
@@ -891,10 +903,13 @@ namespace SailSim
             public class Block
             {
                 public string template = "any";
+                public string setting = "open";
                 public float size = 1f;
                 public float islands = 0.5f;
+                public float variety = 0f;
                 public float looks = 0f;
                 public float hazards = 0.5f;
+                public float current = 1f;
                 public bool arcade = true;
                 public float minWind = 5f;
                 public float maxWind = 9f;
@@ -970,10 +985,15 @@ namespace SailSim
                     CourseTemplate t;
                     if (MapGenParams.TryParseTemplate(g.template, out t)) generator.template = t;
                     else Debug.LogWarning("SailSim: unknown generator template '" + g.template + "'");
+                    MapSetting st;
+                    if (MapGenParams.TryParseSetting(g.setting, out st)) generator.setting = st;
+                    else Debug.LogWarning("SailSim: unknown generator setting '" + g.setting + "' (use open, lake, river, coast or any)");
                     generator.size = g.size;
                     generator.islands = g.islands;
+                    generator.variety = g.variety;
                     generator.looks = g.looks;
                     generator.hazards = g.hazards;
+                    generator.current = g.current;
                     generator.arcade = g.arcade;
                     generator.minWind = g.minWind;
                     generator.maxWind = g.maxWind;

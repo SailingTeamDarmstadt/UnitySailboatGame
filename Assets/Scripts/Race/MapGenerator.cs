@@ -15,11 +15,27 @@ namespace SailSim
         Random = 4           // 2-5 legs in any direction, beats included
     }
 
+    /// <summary>Where a generated course is sailed: the kind of water and the land round it.</summary>
+    public enum MapSetting
+    {
+        Open = 0,    // open water with islands (the maps as they always were)
+        Lake = 1,    // a lake of any shape (oval, long and narrow, lobed, with arms and bays), land all round, islands in it
+        River = 2,   // a river (narrow to wide, straight to meandering) with islands, sandbars, side arms and groynes
+        Coast = 3,   // land on one side (bays, headlands, inlets), the open sea on the other, islands offshore
+        Any = 4      // one of the others, chosen by the seed
+    }
+
     /// <summary>What <see cref="MapGenerator"/> makes. The same parameters and seed always give the same map.</summary>
     [Serializable]
     public class MapGenParams
     {
         public CourseTemplate template = CourseTemplate.Any;
+        /// <summary>
+        /// The water: open sea (the default, the maps as they always were), a lake, a river or a coast. On a river the
+        /// course follows the river: windward_leeward lays it in a wind along the river, slalom in a wind across it, the
+        /// others take the wind as it comes; 'islands' sets how much there is in the river (islands, sandbars, groynes).
+        /// </summary>
+        public MapSetting setting = MapSetting.Open;
         /// <summary>Leg length scale: 1 = legs of about 130-420 m (a 2-5 minute race in the arcade boat).</summary>
         public float size = 1f;
         /// <summary>0 = open water, 1 = crowded island group (Island Sprint is about 1).</summary>
@@ -39,6 +55,11 @@ namespace SailSim
         public float looks = 0f;
         /// <summary>0 = no hazards, 1 = Island Sprint's amount of barrels, rocks, whales, motorboats, ...</summary>
         public float hazards = 0.5f;
+        /// <summary>
+        /// The river's current (setting river), as a share of the one drawn from the seed: 1 = 0.3-1.2 m/s in mid-stream
+        /// (at most 15 % of minWind, so every leg can be sailed against it), 0 = still water, up to 2.
+        /// </summary>
+        public float current = 1f;
         /// <summary>Arcade boat (like Island Sprint) or the realistic one (like Archipelago).</summary>
         public bool arcade = true;
         /// <summary>Mean wind speed range, m/s; the direction is drawn from the seed (any).</summary>
@@ -54,9 +75,38 @@ namespace SailSim
             variety = Mathf.Clamp01(float.IsNaN(variety) ? 0f : variety);
             looks = Mathf.Clamp01(float.IsNaN(looks) ? 0f : looks);
             hazards = Mathf.Clamp01(float.IsNaN(hazards) ? 0.5f : hazards);
+            current = Mathf.Clamp(float.IsNaN(current) ? 1f : current, 0f, 2f);
             minWind = Mathf.Clamp(float.IsNaN(minWind) ? 5f : minWind, 2f, 16f);
             maxWind = Mathf.Clamp(float.IsNaN(maxWind) ? 9f : maxWind, minWind, 16f);
             if (!Enum.IsDefined(typeof(CourseTemplate), template)) template = CourseTemplate.Any;
+            if (!Enum.IsDefined(typeof(MapSetting), setting)) setting = MapSetting.Open;
+        }
+
+        public static bool TryParseSetting(string name, out MapSetting s)
+        {
+            string n = (name ?? "").Trim().ToLowerInvariant().Replace("-", "").Replace("_", "");
+            switch (n)
+            {
+                case "": case "open": case "sea": case "openwater": s = MapSetting.Open; return true;
+                case "lake": s = MapSetting.Lake; return true;
+                case "river": s = MapSetting.River; return true;
+                case "coast": case "coastal": s = MapSetting.Coast; return true;
+                case "any": s = MapSetting.Any; return true;
+            }
+            s = MapSetting.Open;
+            return false;
+        }
+
+        public static string SettingName(MapSetting s)
+        {
+            switch (s)
+            {
+                case MapSetting.Lake: return "lake";
+                case MapSetting.River: return "river";
+                case MapSetting.Coast: return "coast";
+                case MapSetting.Any: return "any";
+            }
+            return "open";
         }
 
         public static bool TryParseTemplate(string name, out CourseTemplate t)
@@ -125,7 +175,7 @@ namespace SailSim
                 RaceMapDefinition m = new Builder(seed, attempt, p).Build();
                 if (m != null) return m;
             }
-            // nothing fitted: open water always does
+            // nothing fitted: the same setting without islands and hazards (on open water that always fits)
             MapGenParams open = p.Clone();
             open.islands = 0f;
             open.hazards = 0f;
@@ -144,7 +194,7 @@ namespace SailSim
         /// </summary>
         public static string Check(RaceMapDefinition map, float shallow = Shallow)
         {
-            var field = new IslandManager.Field(map.islands, map.seabedDepth);
+            var field = new IslandManager.Field(map.islands, map.seabedDepth, map.land);
             var plan = CoursePlan.FromMap(map);
             if (plan == null) return "course needs a start line first and a finish line last";
             var grid = Grid.ForMap(map, field, shallow, 120f);
@@ -203,6 +253,16 @@ namespace SailSim
                 h ^= h >> 16;
                 return h;
             }
+        }
+
+        /// <summary>Smooth 1-D value noise in [0, 1].</summary>
+        static float Noise1(float x, int seed)
+        {
+            int i = Mathf.FloorToInt(x);
+            float f = x - i;
+            f = f * f * (3f - 2f * f);
+            float a = (Mix(seed, i) & 0xFFFFFF) / 16777215f, b = (Mix(seed, i + 1) & 0xFFFFFF) / 16777215f;
+            return a + (b - a) * f;
         }
 
         // ================================================================== the course as points
@@ -560,6 +620,10 @@ namespace SailSim
             int _groups;
             IslandManager.Field _field;
             Grid _grid;
+            MapSetting _setting;
+            IslandManager.Field _landField;     // the land alone (no islands), for placing things in the water
+            string _courseName;
+            string _sceneName;                  // "a winding river", ... (null on open water)
 
             public Builder(int seed, int attempt, MapGenParams p)
             {
@@ -577,14 +641,31 @@ namespace SailSim
 
             public RaceMapDefinition Build()
             {
+                _setting = _p.setting;
+                if (_setting == MapSetting.Any) _setting = (MapSetting)RInt(0, 3);
                 _template = _p.template;
                 if (_template == CourseTemplate.Any) _template = (CourseTemplate)RInt(1, 4);
-                _wind = Mathf.Round(R(0f, 360f));
-                if (!LayCourse()) return null;
+                _courseName = MapGenParams.TemplateName(_template).Replace('_', '-');
+                if (_setting == MapSetting.River)
+                {
+                    if (!LayRiver()) return null;
+                }
+                else
+                {
+                    _wind = Mathf.Round(R(0f, 360f));
+                    if (!LayCourse()) return null;
+                    if (_setting == MapSetting.Lake) MakeLake();
+                    else if (_setting == MapSetting.Coast) MakeCoast();
+                }
+                if (_map.land != null) _landField = new IslandManager.Field(new IslandSpec[0], _map.seabedDepth, _map.land);
                 PlaceIslands();
-                if (_p.looks > 0f) AssignLooks();
+                if (_setting == MapSetting.River) PlaceRiverFeatures();
+                if (_setting == MapSetting.Lake || _setting == MapSetting.Coast) PlaceShoreRocks();
+                if (_p.looks > 0f || _setting != MapSetting.Open) AssignLooks();
                 _map.islands = _islands.ToArray();
-                _field = new IslandManager.Field(_map.islands, _map.seabedDepth);
+                if (_map.land != null) _map.maxIslandHeight = Mathf.Max(_map.maxIslandHeight, LandTop(_map.land));
+                _field = _landField != null ? new IslandManager.Field(_map.islands, _map.seabedDepth, _landField)
+                                            : new IslandManager.Field(_map.islands, _map.seabedDepth);
                 _grid = Grid.ForMap(_map, _field, Shallow, 140f);
                 StampMarks(_grid, _map);
                 if (CheckCourse(_grid, _field, _plan, _map.startSlots) != null) return null;
@@ -663,14 +744,35 @@ namespace SailSim
             bool LayCourse()
             {
                 List<LegSpec> legs = TemplateLegs();
+                var dirs = new List<Vector2>();
+                var lens = new List<float>();
+                var rels = new List<float>();
+                foreach (LegSpec l in legs)
+                {
+                    dirs.Add(Dir(_wind + l.rel));
+                    lens.Add(l.len);
+                    rels.Add(l.rel);
+                }
+                return BuildCourse(Vector2.zero, dirs, lens, rels, null, 1f, 40f);
+            }
+
+            /// <summary>
+            /// The course from its legs (unit directions, lengths, bearings relative to the wind): the marks, lines and
+            /// start slots, the geometry checks, and the corridors the islands keep out of. caps: per waypoint (0 the
+            /// start, last the finish) the longest half line that fits there (null: no limit); slotScale squeezes the
+            /// start slots across; legClear: m every other leg and slot keeps from a mark.
+            /// </summary>
+            bool BuildCourse(Vector2 start, List<Vector2> dirs, List<float> lens, List<float> rels, float[] caps, float slotScale, float legClear)
+            {
                 _plan = new CoursePlan();
                 var marks = new List<MarkSpec>();
                 var course = new List<CourseWaypoint>();
+                int nLegs = dirs.Count;
 
                 // ---- start line square to the first leg, committee boat at its starboard end
-                Vector2 start = Vector2.zero;
-                Vector2 d0 = Dir(_wind + legs[0].rel);
+                Vector2 d0 = dirs[0];
                 float startHalf = R(35f, 60f);
+                if (caps != null) startHalf = Mathf.Min(startHalf, caps[0]);
                 Vector2 right0 = RightOf(d0);
                 marks.Add(new MarkSpec("committee", MarkKind.CommitteeBoat, start.x + right0.x * startHalf, start.y + right0.y * startHalf, "Start boat"));
                 marks.Add(new MarkSpec("pin", MarkKind.StartPin, start.x - right0.x * startHalf, start.y - right0.y * startHalf, "Start pin"));
@@ -683,15 +785,16 @@ namespace SailSim
                 // ---- the marks
                 Vector2 p = start;
                 int markNo = 0;
-                for (int i = 0; i < legs.Count; i++)
+                for (int i = 0; i < nLegs; i++)
                 {
-                    Vector2 d = Dir(_wind + legs[i].rel);
-                    p += d * legs[i].len;
-                    _legRel.Add(Mathf.DeltaAngle(0f, legs[i].rel));
+                    Vector2 d = dirs[i];
+                    p += d * lens[i];
+                    _legRel.Add(Mathf.DeltaAngle(0f, rels[i]));
                     _plan.points.Add(p);
-                    if (i == legs.Count - 1)
+                    if (i == nLegs - 1)
                     {
                         float half = R(20f, 32f);
+                        if (caps != null) half = Mathf.Min(half, caps[i + 1]);
                         Vector2 r = RightOf(d);
                         marks.Add(new MarkSpec("finish-boat", MarkKind.CommitteeBoat, p.x + r.x * half, p.y + r.y * half, "Finish boat"));
                         marks.Add(new MarkSpec("finish-pin", MarkKind.StartPin, p.x - r.x * half, p.y - r.y * half, "Finish pin"));
@@ -702,10 +805,11 @@ namespace SailSim
                         break;
                     }
                     markNo++;
-                    bool run = Mathf.Abs(Mathf.DeltaAngle(legs[i].rel, 180f)) < 35f;
-                    if (run && Chance(0.5f))
+                    bool run = Mathf.Abs(Mathf.DeltaAngle(rels[i], 180f)) < 35f;
+                    if (run && Chance(0.5f) && (caps == null || caps[i + 1] >= 28f))
                     {
                         float half = R(28f, 40f);
+                        if (caps != null) half = Mathf.Min(half, caps[i + 1]);
                         Vector2 r = RightOf(d);
                         string a = "gate" + markNo + "-a", b = "gate" + markNo + "-b";
                         marks.Add(new MarkSpec(a, MarkKind.GateMark, p.x + r.x * half, p.y + r.y * half, "Gate"));
@@ -717,7 +821,7 @@ namespace SailSim
                     }
                     else
                     {
-                        Vector2 next = Dir(_wind + legs[i + 1].rel);
+                        Vector2 next = dirs[i + 1];
                         float cross = d.x * next.y - d.y * next.x;   // > 0: a left turn, the mark on the port side
                         WaypointKind k = Mathf.Abs(cross) < 0.05f ? (Chance(0.5f) ? WaypointKind.RoundPort : WaypointKind.RoundStarboard)
                             : cross > 0f ? WaypointKind.RoundPort : WaypointKind.RoundStarboard;
@@ -734,7 +838,7 @@ namespace SailSim
                 float[] across = { 0f, -14f, 14f, -28f, -7f, 7f, -21f, 21f };
                 var slots = new Vector2[across.Length];
                 for (int s = 0; s < slots.Length; s++)
-                    slots[s] = start - d0 * (s < 4 ? 45f : 68f) + right0 * across[s];
+                    slots[s] = start - d0 * (s < 4 ? 45f : 68f) + right0 * (across[s] * slotScale);
 
                 // ---- geometry: marks apart, legs clear of other marks, a sensible size
                 for (int a = 0; a < marks.Count; a++)
@@ -749,12 +853,22 @@ namespace SailSim
                         if (l == w || l + 1 == w) continue;   // its own legs
                         float half = _plan.lineHalf[w];
                         Vector2 c = _plan.points[w];
+                        if (caps != null && half > 0f)
+                        {
+                            // in a river a leg may cross a line (a run back through the start line), clear of both its ends
+                            Vector2 ax = _plan.lineAxis[w];
+                            if (SegDist(c + ax * half, _plan.points[l], _plan.points[l + 1]) < legClear
+                                || SegDist(c - ax * half, _plan.points[l], _plan.points[l + 1]) < legClear) return false;
+                            continue;
+                        }
                         float dist = SegDist(c, _plan.points[l], _plan.points[l + 1]);
-                        if (dist < half + 40f) return false;
+                        if (dist < half + legClear) return false;
                     }
-                foreach (Vector2 s in slots)
-                    for (int l = 1; l < _plan.Legs; l++)
-                        if (SegDist(s, _plan.points[l], _plan.points[l + 1]) < 40f) return false;
+                // (in a river the run back may pass the pre-start slots: they are empty by then)
+                if (caps == null)
+                    foreach (Vector2 s in slots)
+                        for (int l = 1; l < _plan.Legs; l++)
+                            if (SegDist(s, _plan.points[l], _plan.points[l + 1]) < legClear) return false;
                 Rect bounds = PointBounds(_plan.points);
                 if (bounds.width > 1400f || bounds.height > 1400f) return false;
 
@@ -818,6 +932,693 @@ namespace SailSim
                 return Rect.MinMaxRect(x0, z0, x1, z1);
             }
 
+            // ------------------------------------------------------------ settings: lake, coast, river
+
+            /// <summary>On the land (of a lake, river or coast): never on the open sea.</summary>
+            bool OnLand(Vector2 c) { return _landField != null && _landField.LandWater(c.x, c.y) < 0f; }
+
+            static float LandTop(LandSpec l) { return Mathf.Max(l.bankHeight, l.cliff > 0f ? l.cliffHeight : 0f) + 1.4f * l.hillHeight + l.mountainHeight; }
+
+            /// <summary>Points along the corridors the land keeps out of (as KeepClearance sees them), with their half widths.</summary>
+            void CorridorSamples(List<Vector2> pts, List<float> halves)
+            {
+                float scale = 1f - 0.6f * _p.variety;
+                for (int i = 0; i < _keepHalf.Count; i++)
+                {
+                    float half = i == 0 ? _keepHalf[i] : Mathf.Max(25f, _keepHalf[i] * scale);
+                    Vector2 a = _keepSegA[i], b = _keepSegB[i];
+                    int n = Mathf.Max(1, Mathf.CeilToInt((b - a).magnitude / 20f));
+                    for (int k = 0; k <= n; k++) { pts.Add(Vector2.Lerp(a, b, k / (float)n)); halves.Add(half); }
+                }
+            }
+
+            LandSpec NewLand()
+            {
+                Rect course = PointBounds(_plan.points);
+                return new LandSpec
+                {
+                    seed = SubSeed(),
+                    lookSeed = SubSeed() | 1,
+                    centre = new Vector2(Mathf.Round(course.center.x), Mathf.Round(course.center.y)),
+                    extent = 2200f,
+                };
+            }
+
+            /// <summary>The land's look and relief: kind drawn with the given weights (green, mixed, rocky; the rest sandy).</summary>
+            /// <summary>The land's look and relief; coast: a sea coast (higher cliffs more often, more relief near the shore).</summary>
+            void LandLook(LandSpec l, float green, float mixed, float rocky, bool coast = false)
+            {
+                float k = R(0f, 1f);
+                l.bankHeight = R(0.8f, 3f);
+                l.bankWidth = R(6f, 20f);
+                l.hillScale = R(150f, 400f);
+                l.treeDensity = R(0.6f, 1.4f);
+                if (k < green)
+                {
+                    l.kind = IslandKind.Green;
+                    l.hillHeight = R(8f, 45f);
+                    l.cliff = Chance(0.5f) ? 0f : R(0f, 0.35f);
+                    l.cliffHeight = R(3f, 8f);
+                    if (Chance(0.25f)) { l.mountainHeight = R(60f, 200f); l.mountainDistance = R(600f, 1400f); }
+                }
+                else if (k < green + mixed)
+                {
+                    l.kind = IslandKind.Mixed;
+                    l.hillHeight = R(15f, 55f);
+                    l.cliff = R(0.3f, 0.65f);
+                    l.cliffHeight = R(4f, 15f);
+                    if (Chance(0.3f)) { l.mountainHeight = R(80f, 220f); l.mountainDistance = R(600f, 1400f); }
+                }
+                else if (k < green + mixed + rocky)
+                {
+                    l.kind = IslandKind.Rocky;
+                    l.hillHeight = R(20f, 70f);
+                    l.cliff = R(0.55f, 0.95f);
+                    l.cliffHeight = R(6f, 25f);
+                    l.cliffWidth = R(3f, 7f);
+                    if (Chance(0.6f)) { l.mountainHeight = R(100f, 280f); l.mountainDistance = R(500f, 1200f); }
+                }
+                else
+                {
+                    l.kind = IslandKind.Sandy;
+                    l.hillHeight = R(2f, 9f);
+                    l.cliff = 0f;
+                    l.bankHeight = R(0.8f, 2f);
+                    l.bankWidth = R(12f, 35f);
+                    l.treeDensity = R(0.2f, 0.8f);
+                }
+                if (coast && l.kind != IslandKind.Sandy)
+                {
+                    // the sea cuts cliffs: in stretches on green coasts, most of the way on mixed and rocky ones, and the
+                    // land climbs close behind them
+                    switch (l.kind)
+                    {
+                        case IslandKind.Green: l.cliff = Mathf.Max(l.cliff, R(0.2f, 0.5f)); l.cliffHeight = R(5f, 14f); break;
+                        case IslandKind.Mixed: l.cliff = R(0.45f, 0.8f); l.cliffHeight = R(8f, 22f); l.cliffWidth = R(3f, 8f); break;
+                        default: l.cliff = R(0.65f, 1f); l.cliffHeight = R(14f, 40f); l.cliffWidth = R(3f, 7f); break;
+                    }
+                    l.hillHeight *= R(1.1f, 1.5f);
+                    l.hillScale *= R(0.5f, 0.8f);
+                }
+            }
+
+            // ---- lake
+
+            /// <summary>A lake round the course: one oval, a long (bent) finger lake, or lobes round the marks, with arms and bays.</summary>
+            void MakeLake()
+            {
+                LandSpec l = NewLand();
+                _map.seabedDepth = Mathf.Round(R(10f, 40f));
+                LandLook(l, 0.45f, 0.25f, 0.2f);
+                l.shelf = l.kind == IslandKind.Sandy ? R(40f, 90f) : R(15f, 60f);
+                l.shoreNoise = R(8f, 30f);
+                l.shoreScale = R(100f, 300f);
+                float room = LogR(50f, 450f) + l.shoreNoise;      // water beyond the corridors
+
+                var pts = new List<Vector2>();
+                var halves = new List<float>();
+                CorridorSamples(pts, halves);
+                Vector2 c = Vector2.zero;
+                foreach (Vector2 q in pts) c += q;
+                c /= pts.Count;
+                // the course's long axis (principal axis of the corridor points)
+                float sxx = 0f, szz = 0f, sxz = 0f;
+                foreach (Vector2 q in pts) { Vector2 d = q - c; sxx += d.x * d.x; szz += d.y * d.y; sxz += d.x * d.y; }
+                float ang = 0.5f * Mathf.Atan2(2f * sxz, sxx - szz);       // radians from +x
+                Vector2 u = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)), v = new Vector2(-u.y, u.x);
+                float u0 = float.MaxValue, u1 = float.MinValue, v0 = float.MaxValue, v1 = float.MinValue;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    float pu = Vector2.Dot(pts[i] - c, u), pv = Vector2.Dot(pts[i] - c, v);
+                    u0 = Mathf.Min(u0, pu - halves[i]); u1 = Mathf.Max(u1, pu + halves[i]);
+                    v0 = Mathf.Min(v0, pv - halves[i]); v1 = Mathf.Max(v1, pv + halves[i]);
+                }
+                Vector2 mid = c + u * (0.5f * (u0 + u1)) + v * (0.5f * (v0 + v1));
+                float hu = 0.5f * (u1 - u0), hv = 0.5f * (v1 - v0);
+
+                var basins = new List<LandBasin>();
+                var chans = new List<LandChannel>();
+                float shape = R(0f, 1f);
+                if (shape < 0.35f)
+                {
+                    // one oval round the course's box: the box's corners inside, with the coast's wobbles taken off
+                    float rough = R(0.2f, 1.2f), warp = R(0f, 0.15f);
+                    float shrink = 0.28f * Mathf.Min(rough, 1f) + 0.28f * Mathf.Max(0f, rough - 1f) + 2f * warp;
+                    float A = hu + room, B = hv + room;
+                    float f = Mathf.Sqrt((hu / A) * (hu / A) + (hv / B) * (hv / B)) / Mathf.Max(0.3f, 1f - shrink);
+                    f = Mathf.Max(1f, f) * 1.05f;
+                    A *= f; B *= f;
+                    bool alongU = A >= B;
+                    basins.Add(new LandBasin
+                    {
+                        x = Mathf.Round(mid.x), z = Mathf.Round(mid.y),
+                        radius = Mathf.Round(Mathf.Min(A, B)), stretch = Mathf.Max(A, B) / Mathf.Min(A, B),
+                        axisDeg = Mathf.Round(Bearing(alongU ? u : v)), roughness = rough, warp = warp, seed = SubSeed(),
+                    });
+                    _sceneName = "an oval lake";
+                }
+                else if (shape < 0.6f)
+                {
+                    // a finger lake: a long, gently bent channel along the course's axis, as wide as the course needs there
+                    float ext0 = u0 - room - R(300f, 1500f), ext1 = u1 + room + R(300f, 1500f);
+                    float amp = R(0f, 0.25f) * room, lam = R(800f, 2500f), ph = R(0f, 6.283f);
+                    float baseHw = hv + room;
+                    float step = 40f;
+                    int n = Mathf.CeilToInt((ext1 - ext0) / step);
+                    var cp = new Vector2[n + 1];
+                    var hw = new float[n + 1];
+                    int ns = SubSeed();
+                    for (int k = 0; k <= n; k++)
+                    {
+                        float t = ext0 + k * step;
+                        float off = 0.5f * (v0 + v1) + amp * Mathf.Sin(6.283f * t / lam + ph);
+                        cp[k] = c + u * t + v * off;
+                        float need = 0f;
+                        for (int i = 0; i < pts.Count; i++)
+                        {
+                            float pu = Vector2.Dot(pts[i] - c, u);
+                            if (Mathf.Abs(pu - t) > halves[i] + step) continue;
+                            need = Mathf.Max(need, Mathf.Abs(Vector2.Dot(pts[i] - c, v) - off) + halves[i]);
+                        }
+                        float vary = 0.75f + 0.5f * Noise1(t / 500f, ns);
+                        float taper = Mathf.Min(1f, Mathf.Min(t - ext0, ext1 - t) / 600f);
+                        hw[k] = Mathf.Max(need > 0f ? need + room * 0.8f : 0f, baseHw * vary * (0.35f + 0.65f * taper));
+                    }
+                    chans.Add(new LandChannel { points = cp, halfWidths = hw });
+                    _sceneName = "a long lake";
+                }
+                else
+                {
+                    // lobes: a basin round every waypoint and one along every leg, together a lake that follows the course
+                    for (int w = 0; w < _plan.points.Count; w++)
+                    {
+                        float r = 45f + _plan.lineHalf[w] + room * R(0.6f, 1.3f);
+                        basins.Add(new LandBasin
+                        {
+                            x = Mathf.Round(_plan.points[w].x), z = Mathf.Round(_plan.points[w].y), radius = Mathf.Round(r),
+                            stretch = R(1f, 1.6f), axisDeg = Mathf.Round(R(0f, 180f)), roughness = R(0.3f, 1f), warp = R(0f, 0.12f), seed = SubSeed(),
+                        });
+                    }
+                    for (int k = 0; k < _plan.Legs; k++)
+                    {
+                        Vector2 a = _plan.points[k], b = _plan.points[k + 1];
+                        float half = Mathf.Abs(_legRel[k]) < 55f ? Mathf.Clamp(0.3f * _plan.LegLength(k), 70f, 140f) : 45f;
+                        float r = (half + room * R(0.5f, 1f)) * 1.25f;
+                        float along = 0.5f * (b - a).magnitude + room;
+                        basins.Add(new LandBasin
+                        {
+                            x = Mathf.Round(0.5f * (a.x + b.x)), z = Mathf.Round(0.5f * (a.y + b.y)), radius = Mathf.Round(r),
+                            stretch = Mathf.Max(1f, along / r), axisDeg = Mathf.Round(Bearing(b - a)), roughness = R(0.2f, 0.7f), seed = SubSeed(),
+                        });
+                    }
+                    // the start area
+                    Vector2 sc = Vector2.zero;
+                    foreach (Vector2 q in _map.startSlots) sc += q;
+                    sc /= _map.startSlots.Length;
+                    basins.Add(new LandBasin { x = Mathf.Round(sc.x), z = Mathf.Round(sc.y), radius = Mathf.Round(90f + room * 0.6f), stretch = 1.2f,
+                        axisDeg = Mathf.Round(R(0f, 180f)), roughness = 0.5f, seed = SubSeed() });
+                    _sceneName = "a lobed lake";
+                }
+                l.basins = basins.ToArray();
+                l.channels = chans.ToArray();
+
+                // arms and bays reaching into the land (they only add water)
+                var probe = new IslandManager.Field(new IslandSpec[0], _map.seabedDepth, l);
+                int arms = RInt(0, 4);
+                for (int a = 0; a < arms; a++)
+                {
+                    Vector2 dir = Dir(R(0f, 360f));
+                    float dist = 0f;
+                    while (dist < 4000f && probe.LandWater(mid.x + dir.x * dist, mid.y + dir.y * dist) > 0f) dist += 20f;
+                    if (dist >= 4000f) continue;
+                    float r = LogR(30f, 200f), st = R(1.3f, 5f);
+                    Vector2 axis = Dir(Bearing(dir) + R(-35f, 35f));
+                    Vector2 bc = mid + dir * dist + axis * (r * st * R(0.4f, 0.85f));
+                    basins.Add(new LandBasin { x = Mathf.Round(bc.x), z = Mathf.Round(bc.y), radius = Mathf.Round(r), stretch = st,
+                        axisDeg = Mathf.Round(Bearing(axis)), roughness = R(0.3f, 1.2f), warp = R(0f, 0.3f), seed = SubSeed() });
+                }
+                l.basins = basins.ToArray();
+                _map.land = l;
+            }
+
+            // ---- coast
+
+            /// <summary>Land on one side of the course: a coastline with bays and headlands (it may wrap round the course), inlets.</summary>
+            void MakeCoast()
+            {
+                LandSpec l = NewLand();
+                _map.seabedDepth = Mathf.Round(R(15f, 35f));
+                LandLook(l, 0.25f, 0.3f, 0.33f, true);
+                l.shelf = l.kind == IslandKind.Sandy ? R(60f, 130f) : R(25f, 80f);
+                l.shoreNoise = R(10f, 40f);
+                l.shoreScale = R(120f, 350f);
+
+                float landDeg = Mathf.Round(R(0f, 360f));
+                Vector2 n = Dir(landDeg), t = RightOf(n);
+                Vector2 o = l.centre;
+                var pts = new List<Vector2>();
+                var halves = new List<float>();
+                CorridorSamples(pts, halves);
+                const float spacing = 40f;
+                const int count = 151;                 // +-3000 m along the coast
+                var req = new float[count];
+                for (int k = 0; k < count; k++) req[k] = float.MinValue;
+                float tMin = float.MaxValue, tMax = float.MinValue, aMax = float.MinValue;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    Vector2 q = pts[i] - o;
+                    float a = Vector2.Dot(q, n) + halves[i], b = Vector2.Dot(q, t);
+                    aMax = Mathf.Max(aMax, a);
+                    tMin = Mathf.Min(tMin, b - halves[i]); tMax = Mathf.Max(tMax, b + halves[i]);
+                    int k0 = Mathf.Max(0, Mathf.FloorToInt((b - halves[i] - 80f) / spacing + 0.5f * (count - 1)));
+                    int k1 = Mathf.Min(count - 1, Mathf.CeilToInt((b + halves[i] + 80f) / spacing + 0.5f * (count - 1)));
+                    for (int k = k0; k <= k1; k++) req[k] = Mathf.Max(req[k], a);
+                }
+                float gapMin = R(25f, 60f) + l.shoreNoise;
+                float room = LogR(20f, 280f);
+                // the coast's own shape: long swings, shorter bays and points
+                float a1 = R(0f, 350f), l1 = R(900f, 2500f), p1 = R(0f, 6.283f);
+                float a2 = R(0f, 150f), l2 = R(250f, 700f), p2 = R(0f, 6.283f);
+                bool bay = Chance(0.4f);
+                float bayDepth = R(250f, 900f), bayHalf = 0.5f * (tMax - tMin) + R(60f, 300f), bayEdge = R(150f, 500f);
+                float bayMid = 0.5f * (tMin + tMax);
+                bool head = Chance(0.45f);
+                float headAt = (Chance(0.5f) ? tMax + R(150f, 900f) : tMin - R(150f, 900f)), headW = R(80f, 300f), headLen = R(200f, 800f);
+                var off = new float[count];
+                for (int k = 0; k < count; k++)
+                {
+                    float b = (k - 0.5f * (count - 1)) * spacing;
+                    float sh = aMax + room + a1 * Mathf.Sin(6.283f * b / l1 + p1) + a2 * Mathf.Sin(6.283f * b / l2 + p2);
+                    if (bay) sh -= bayDepth * Smooth01((Mathf.Abs(b - bayMid) - bayHalf) / bayEdge);
+                    if (head) sh -= headLen * Mathf.Exp(-((b - headAt) / headW) * ((b - headAt) / headW));
+                    off[k] = sh;
+                }
+                // never into the corridors: the need spread a little, then the shape, smoothed, then the need again
+                var need = new float[count];
+                for (int k = 0; k < count; k++)
+                {
+                    float m = float.MinValue;
+                    for (int j = Mathf.Max(0, k - 4); j <= Mathf.Min(count - 1, k + 4); j++) m = Mathf.Max(m, req[j]);
+                    need[k] = m == float.MinValue ? float.MinValue : m + gapMin;
+                }
+                for (int k = 0; k < count; k++) if (need[k] > off[k]) off[k] = need[k];
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    var sm = new float[count];
+                    for (int k = 0; k < count; k++)
+                        sm[k] = 0.25f * off[Mathf.Max(0, k - 1)] + 0.5f * off[k] + 0.25f * off[Mathf.Min(count - 1, k + 1)];
+                    off = sm;
+                }
+                for (int k = 0; k < count; k++)
+                {
+                    if (need[k] > off[k]) off[k] = need[k];
+                    off[k] = Mathf.Round(off[k]);
+                }
+                l.seas = new[] { new LandSea { origin = o, landDeg = landDeg, spacing = spacing, offsets = off } };
+
+                // inlets: narrow bays into the land (fjords on a rocky coast)
+                var basins = new List<LandBasin>();
+                int inlets = RInt(0, l.kind == IslandKind.Rocky ? 4 : 2);
+                for (int i = 0; i < inlets; i++)
+                {
+                    float b = R(-1800f, 1800f);
+                    int k = Mathf.Clamp(Mathf.RoundToInt(b / spacing + 0.5f * (count - 1)), 0, count - 1);
+                    float r = LogR(30f, 160f), st = l.kind == IslandKind.Rocky ? R(2f, 6f) : R(1.3f, 3.5f);
+                    Vector2 axis = Dir(landDeg + R(-30f, 30f));
+                    Vector2 bc = o + t * b + n * off[k] + axis * (r * st * R(0.45f, 0.85f));
+                    basins.Add(new LandBasin { x = Mathf.Round(bc.x), z = Mathf.Round(bc.y), radius = Mathf.Round(r), stretch = st,
+                        axisDeg = Mathf.Round(Bearing(axis)), roughness = R(0.3f, 1f), warp = R(0f, 0.3f), seed = SubSeed() });
+                }
+                l.basins = basins.ToArray();
+                _sceneName = bay ? "a coast, in a bay" : head ? "a coast, by a headland" : "a coast";
+                _map.land = l;
+            }
+
+            /// <summary>
+            /// Rocks along a lake's or coast's shore (rocky land: many, mixed: some, green: now and then, sandy: none):
+            /// clusters of stacks and skerries in the water just off the shore, clear of the course.
+            /// </summary>
+            void PlaceShoreRocks()
+            {
+                LandSpec l = _map.land;
+                if (l == null || _landField == null) return;
+                int clusters = l.kind == IslandKind.Rocky ? RInt(4, 9) : l.kind == IslandKind.Mixed ? RInt(2, 5)
+                             : l.kind == IslandKind.Green ? RInt(0, 2) : 0;
+                if (clusters == 0) return;
+                Rect course = PointBounds(_plan.points);
+                Rect area = Rect.MinMaxRect(course.xMin - 900f, course.yMin - 900f, course.xMax + 900f, course.yMax + 900f);
+                int placed = 0;
+                for (int t = 0; t < 4000 && placed < clusters; t++)
+                {
+                    Vector2 p = new Vector2(R(area.xMin, area.xMax), R(area.yMin, area.yMax));
+                    float w = _landField.LandWater(p.x, p.y);
+                    if (w < 3f || w > 45f) continue;            // just off the shore
+                    int n = RInt(1, 6);
+                    float spread = R(8f, 35f);
+                    int lookSeed = SubSeed();
+                    var parts = new List<IslandSpec>();
+                    for (int k = 0; k < n; k++)
+                    {
+                        Vector2 q = p + new Vector2(R(-1f, 1f), R(-1f, 1f)) * spread;
+                        var s = new IslandSpec("Rock", Mathf.Round(q.x), Mathf.Round(q.y), Mathf.Round(R(3f, 10f)), 0f, R(1f, 2f), Mathf.Round(R(0f, 180f)), SubSeed());
+                        s.roughness = R(0.5f, 1.5f);
+                        s.shelfScale = R(0.2f, 0.5f);
+                        ApplyKind(s, k == 0 && Chance(0.4f) ? IslandKind.Rocky : IslandKind.Stack, lookSeed, R(0f, 1f), R(0f, 1f));
+                        parts.Add(s);
+                    }
+                    if (TryAddGroup(parts, 2f, false, Role.ShoreRock)) placed++;
+                }
+            }
+
+            static float Smooth01(float x)
+            {
+                if (x <= 0f) return 0f;
+                if (x >= 1f) return 1f;
+                return x * x * (3f - 2f * x);
+            }
+
+            // ---- river
+
+            Vector2[] _rp;        // the river's centre line, every _rds m
+            Vector2[] _rt;        // unit direction of the flow there
+            float[] _rhw;         // half width there
+            float _rds;
+            int _rMid;            // the index of the middle (the course's start is near it)
+            readonly List<LandBasin> _riverBasins = new List<LandBasin>();
+            float _riverFlow;     // m/s, > 0 down the centre line's point order
+
+            Vector2 RNormal(int i) { return new Vector2(-_rt[i].y, _rt[i].x); }   // to the left of the flow
+
+            /// <summary>
+            /// A river (narrow to wide, straight to meandering: a sine-generated curve with a slow wobble) and a course
+            /// along it, then its land. The wind follows the template (along the river, across it, or any).
+            /// </summary>
+            bool LayRiver()
+            {
+                float hw0 = LogR(40f, 170f);
+                float b0 = R(0f, 360f);
+                float style = R(0f, 1f);
+                float omega = style < 0.3f ? R(0.03f, 0.15f) : style < 0.7f ? R(0.2f, 0.5f) : R(0.6f, 1.1f);
+                float lambda = 2f * hw0 * R(5f, 8f);
+                float phase = R(0f, 6.283f), wob = R(0.05f, 0.25f), wobScale = R(400f, 1200f);
+                int ns = SubSeed();
+                _rds = Mathf.Clamp(0.5f * hw0, 15f, 40f);
+                int half = Mathf.CeilToInt(3300f / _rds);
+                int n = 2 * half + 1;
+                _rMid = half;
+                _rp = new Vector2[n];
+                _rt = new Vector2[n];
+                _rhw = new float[n];
+                Func<float, float> heading = sArc => b0 + Mathf.Rad2Deg * (omega * Mathf.Sin(6.283f * sArc / lambda + phase)
+                    + wob * 2f * (Noise1(sArc / wobScale + 40f, ns) - 0.5f));
+                for (int i = 0; i < n; i++) _rt[i] = Dir(heading((i - half) * _rds));
+                _rp[half] = Vector2.zero;
+                for (int i = half + 1; i < n; i++) _rp[i] = _rp[i - 1] + Dir(heading((i - half - 0.5f) * _rds)) * _rds;
+                for (int i = half - 1; i >= 0; i--) _rp[i] = _rp[i + 1] - Dir(heading((i - half + 0.5f) * _rds)) * _rds;
+                for (int i = 0; i < n; i++) _rhw[i] = hw0 * (0.8f + 0.4f * Noise1((i - half) * _rds / 700f + 13f, ns + 1));
+                _sceneName = omega < 0.16f ? "a straight river" : omega < 0.55f ? "a winding river" : "a meandering river";
+
+                // ---- the course along it
+                int dirS = Chance(0.5f) ? 1 : -1;
+                int i0 = half + RInt(-8, 8);
+                float k = _p.size;
+                var wps = new List<int>();          // centre-line index of each waypoint
+                var lat = new List<float>();        // m to the left of the flow
+                wps.Add(i0); lat.Add(0f);
+                Func<int, float> avail = i => Mathf.Max(0f, _rhw[i] - 38f);
+                int idx = i0;
+                if (_template == CourseTemplate.WindwardLeeward)
+                {
+                    int iw = Walk(idx, dirS, R(260f, 420f) * k);
+                    _wind = Mathf.Round(Bearing(_rp[iw] - _rp[i0]) + R(-12f, 12f));
+                    wps.Add(iw); lat.Add(R(-0.3f, 0.3f) * avail(iw));
+                    // the run back down through the start line to a mark or gate below it, then on down to the finish
+                    int il = Walk(i0, -dirS, R(80f, 150f) * k);
+                    wps.Add(il); lat.Add(R(-0.3f, 0.3f) * avail(il));
+                    int ifin = Walk(il, -dirS, R(100f, 170f) * k);
+                    wps.Add(ifin); lat.Add(0f);
+                    _courseName = "windward-leeward";
+                }
+                else if (_template == CourseTemplate.Slalom)
+                {
+                    _wind = Mathf.Round(Bearing(_rt[i0]) + Sign() * R(70f, 110f));
+                    int m = RInt(3, 5);
+                    float side = Sign();
+                    for (int j = 0; j < m; j++)
+                    {
+                        idx = Walk(idx, dirS, R(130f, 230f) * k);
+                        wps.Add(idx); lat.Add(side * R(0.3f, 0.6f) * avail(idx));
+                        side = -side;
+                    }
+                    idx = Walk(idx, dirS, R(100f, 180f) * k);
+                    wps.Add(idx); lat.Add(0f);
+                    _courseName = "slalom";
+                }
+                else
+                {
+                    _wind = Mathf.Round(R(0f, 360f));
+                    int m = RInt(2, 4);
+                    bool back = Chance(0.5f);
+                    int turn = back ? RInt(1, m - 1) : m;      // marks before it go one way, after it come back
+                    int sgn = dirS;
+                    for (int j = 0; j < m; j++)
+                    {
+                        if (j == turn) sgn = -sgn;
+                        idx = Walk(idx, sgn, R(150f, 400f) * k);
+                        wps.Add(idx); lat.Add(R(-0.45f, 0.45f) * avail(idx));
+                    }
+                    idx = Walk(idx, sgn, R(100f, 200f) * k);
+                    wps.Add(idx); lat.Add(0f);
+                    _courseName = back ? "up and back" : "along the river";
+                }
+
+                var pts = new List<Vector2>();
+                for (int j = 0; j < wps.Count; j++) pts.Add(_rp[wps[j]] + RNormal(wps[j]) * lat[j]);
+                var dirs = new List<Vector2>();
+                var lens = new List<float>();
+                var rels = new List<float>();
+                for (int j = 0; j + 1 < pts.Count; j++)
+                {
+                    Vector2 d = pts[j + 1] - pts[j];
+                    if (d.magnitude < 60f) return false;
+                    dirs.Add(d.normalized);
+                    lens.Add(d.magnitude);
+                    rels.Add(Bearing(d) - _wind);
+                }
+                var caps = new float[pts.Count];
+                for (int j = 0; j < pts.Count; j++) caps[j] = Mathf.Max(12f, _rhw[wps[j]] - Mathf.Abs(lat[j]) - 28f);
+                float slotScale = Mathf.Clamp((_rhw[i0] - 24f) / 28f, 0.5f, 1f);
+                if (!BuildCourse(pts[0], dirs, lens, rels, caps, slotScale, 25f)) return false;
+
+                // ---- its land
+                LandSpec l = NewLand();
+                LandLook(l, 0.6f, 0.2f, 0.1f);
+                _map.seabedDepth = Mathf.Round(Mathf.Clamp(hw0 * R(0.06f, 0.12f), 6f, 16f));
+                l.shelf = Mathf.Clamp(hw0 * R(0.25f, 0.5f), 8f, 45f);
+                l.shoreNoise = Mathf.Min(0.1f * hw0, R(3f, 12f));
+                l.shoreScale = R(60f, 200f);
+                // gentle grassy banks (a river's are rarely bare), here and there a steeper one
+                l.bankHeight = R(1f, 3.5f);
+                l.bankWidth = l.bankHeight * R(3f, 6f) + 3f;
+                // the current: either way along the river, faster on a narrow one
+                float flow = R(0.3f, 1.2f) * Mathf.Clamp(110f / hw0, 0.7f, 1.2f);
+                flow = Mathf.Min(flow, 0.15f * _p.minWind) * _p.current;
+                _riverFlow = Mathf.Round((R(0f, 1f) < 0.5f ? flow : -flow) * 100f) * 0.01f;
+                _map.land = l;
+                SetRiverChannel();
+                return true;
+            }
+
+            /// <summary>The centre-line index about 'metres' along the river from i (dir +1 or -1), clamped to its ends.</summary>
+            int Walk(int i, int dir, float metres)
+            {
+                int j = i + dir * Mathf.Max(1, Mathf.RoundToInt(metres / _rds));
+                return Mathf.Clamp(j, 2, _rp.Length - 3);
+            }
+
+            void SetRiverChannel()
+            {
+                // every other point is enough for the outline (it is smooth at that spacing)
+                int step = _rds < 25f ? 2 : 1;
+                var cp = new List<Vector2>();
+                var hw = new List<float>();
+                for (int i = 0; i < _rp.Length; i += step)
+                {
+                    cp.Add(new Vector2(Mathf.Round(_rp[i].x * 10f) * 0.1f, Mathf.Round(_rp[i].y * 10f) * 0.1f));
+                    hw.Add(Mathf.Round(_rhw[i] * 10f) * 0.1f);
+                }
+                _map.land.channels = new[] { new LandChannel { points = cp.ToArray(), halfWidths = hw.ToArray(), flow = _riverFlow } };
+                _map.land.basins = _riverBasins.ToArray();
+                _landField = new IslandManager.Field(new IslandSpec[0], _map.seabedDepth, _map.land);
+            }
+
+            /// <summary>Distance from a point to the course (legs, lines, start slots).</summary>
+            float CourseDistance(Vector2 c)
+            {
+                float best = MarkClearanceRaw(c);
+                for (int l = 0; l < _plan.Legs; l++) best = Mathf.Min(best, SegDist(c, _plan.points[l], _plan.points[l + 1]));
+                return best;
+            }
+
+            float MarkClearanceRaw(Vector2 c)
+            {
+                float best = float.MaxValue;
+                for (int w = 0; w < _plan.points.Count; w++)
+                {
+                    Vector2 p = _plan.points[w];
+                    float half = _plan.lineHalf[w];
+                    Vector2 ax = _plan.lineAxis[w];
+                    best = Mathf.Min(best, half > 0f ? SegDist(c, p - ax * half, p + ax * half) : (c - p).magnitude);
+                }
+                foreach (Vector2 s in _map.startSlots) best = Mathf.Min(best, (c - s).magnitude);
+                return best;
+            }
+
+            /// <summary>How much a centre-line point's heading turns over +-m metres (deg).</summary>
+            float Bend(int i, float m)
+            {
+                int a = Walk(i, -1, m), b = Walk(i, 1, m);
+                return Mathf.Abs(Mathf.DeltaAngle(Bearing(_rt[a]), Bearing(_rt[b])));
+            }
+
+            /// <summary>
+            /// What is in the river: islands in mid-stream (the river widens round them), islands in side arms, sandbars on
+            /// the inside of bends, and groyne fields (rows of short rock jetties from a bank) on straight stretches.
+            /// 'islands' sets how many; all of it keeps clear of the course.
+            /// </summary>
+            void PlaceRiverFeatures()
+            {
+                float density = _p.islands;
+                if (density <= 0f) return;
+                int n = _rp.Length;
+                int span = (int)(0.8f * _rMid);
+
+                // ---- groyne fields
+                int fields = RInt(0, Mathf.RoundToInt(1f + 4f * density));
+                for (int f = 0; f < fields; f++)
+                {
+                    int i = _rMid + RInt(-span, span);
+                    if (Bend(i, 200f) > 25f) continue;
+                    float hw = _rhw[i];
+                    float len = Mathf.Min(60f, 2f * hw * R(0.12f, 0.28f));
+                    if (len < 10f) continue;
+                    float width = R(2.5f, 5f), spacing = len * R(1.8f, 3.2f), slant = R(-15f, 15f);
+                    int count = RInt(3, 8);
+                    bool both = Chance(0.3f);
+                    float side0 = Sign();
+                    var parts = new List<IslandSpec>();
+                    for (int g = 0; g < count; g++)
+                    {
+                        int j = Walk(i, 1, g * spacing);
+                        for (int sd = 0; sd < (both ? 2 : 1); sd++)
+                        {
+                            float side = sd == 0 ? side0 : -side0;
+                            Vector2 nrm = RNormal(j) * side;
+                            Vector2 bank = _rp[j] + nrm * _rhw[j];
+                            Vector2 axis = Dir(Bearing(-nrm) + slant);
+                            const float rootIn = 14f;
+                            Vector2 tip = bank + axis * len;
+                            if (CourseDistance(tip) < 30f + width || CourseDistance(bank + axis * (0.5f * len)) < 30f + width) continue;
+                            Vector2 cen = bank + axis * (0.5f * (len - rootIn));
+                            float halfLen = 0.5f * (len + rootIn);
+                            var s = new IslandSpec("Groyne", Mathf.Round(cen.x * 10f) * 0.1f, Mathf.Round(cen.y * 10f) * 0.1f, Mathf.Round(width * 10f) * 0.1f,
+                                Mathf.Round(R(1.2f, 2.4f) * 10f) * 0.1f, halfLen / width, Mathf.Round(Mathf.Repeat(Bearing(axis), 180f)), SubSeed());
+                            s.shelfScale = 0.2f;
+                            s.roughness = R(0.1f, 0.3f);
+                            s.trees = false;
+                            s.kind = IslandKind.Stack;
+                            s.lookSeed = SubSeed() | 1;
+                            parts.Add(s);
+                        }
+                    }
+                    if (parts.Count >= 2) AddRaw(parts, Role.Groyne, "Groyne");
+                }
+
+                // ---- islands: in mid-stream, in a side arm, sandbars on the inside of bends
+                int islands = RInt(Mathf.RoundToInt(density), Mathf.RoundToInt(1f + 5f * density));
+                bool widened = false;
+                for (int t = 0; t < islands * 6 && islands > 0; t++)
+                {
+                    int i = _rMid + RInt(-span, span);
+                    float hw = _rhw[i];
+                    Vector2 flow = _rt[i], nrm = RNormal(i);
+                    float pick = R(0f, 1f);
+                    if (pick < 0.4f && hw >= 60f)
+                    {
+                        // mid-stream: the river widens round it, a channel either side
+                        float rI = hw * R(0.3f, 0.55f), st = R(2f, 5f);
+                        var s = RiverIsland(_rp[i], rI, st, flow);
+                        if (!TryAddIsland(s, 10f, Role.Single)) continue;
+                        float grow = rI + R(20f, 45f), reach = rI * st * 1.5f;
+                        for (int j = 0; j < n; j++)
+                        {
+                            float d = Mathf.Abs(j - i) * _rds;
+                            if (d < reach) _rhw[j] += grow * (1f - Smooth01(d / reach - 0.3f));
+                        }
+                        widened = true;
+                        islands--;
+                    }
+                    else if (pick < 0.7f)
+                    {
+                        // a side arm: a lobe of water beyond one bank, an island between it and the river
+                        float side = Sign(), rA = R(40f, 100f), stA = R(3f, 6f);
+                        Vector2 lobe = _rp[i] + nrm * side * (hw + 0.35f * rA);
+                        var s = RiverIsland(_rp[i] + nrm * side * (hw + 0.1f * rA), 0.55f * rA, stA * 0.8f, flow);
+                        var arm = new LandBasin { x = Mathf.Round(lobe.x), z = Mathf.Round(lobe.y), radius = Mathf.Round(rA), stretch = stA,
+                            axisDeg = Mathf.Round(Bearing(flow)), roughness = R(0.2f, 0.6f), seed = SubSeed() };
+                        // the island is in the arm's water by construction (the arm is added with it)
+                        if (!TryAddIsland(s, 5f, Role.Single, false)) continue;
+                        _riverBasins.Add(arm);
+                        islands--;
+                    }
+                    else
+                    {
+                        // a sandbar on the inside of a bend
+                        if (Bend(i, 150f) < 20f) continue;
+                        int a = Walk(i, -1, 150f), b = Walk(i, 1, 150f);
+                        float turn = _rt[a].x * _rt[b].y - _rt[a].y * _rt[b].x;     // > 0: the river turns left
+                        float inner = turn > 0f ? 1f : -1f;
+                        float rS = Mathf.Min(R(15f, 50f), 0.45f * hw);
+                        var s = RiverIsland(_rp[i] + nrm * inner * (hw - 0.6f * rS), rS, R(2f, 4f), flow);
+                        s.kind = IslandKind.Sandy;
+                        s.lookSeed = SubSeed() | 1;
+                        s.height = Mathf.Round(R(0.8f, 2.2f) * 10f) * 0.1f;
+                        s.shelfScale = R(0.3f, 0.6f);
+                        s.trees = false;
+                        if (!TryAddIsland(s, 5f, Role.Sandbar)) continue;
+                        islands--;
+                    }
+                }
+                if (widened || _riverBasins.Count > 0) SetRiverChannel();
+            }
+
+            IslandSpec RiverIsland(Vector2 c, float r, float stretch, Vector2 flow)
+            {
+                IslandSpec s = Blob(r, c);
+                s.stretch = stretch;
+                s.axisDeg = Mathf.Round(Mathf.Repeat(Bearing(flow), 180f));
+                s.warp = 0f;
+                s.roughness = R(0.3f, 0.8f);
+                s.height = Mathf.Round(Mathf.Clamp(r * R(0.1f, 0.3f), 2f, 15f));
+                s.shelfScale = R(0.2f, 0.4f);
+                return s;
+            }
+
+            /// <summary>Adds pieces of one piece of scenery as they are (they were checked against the course already).</summary>
+            void AddRaw(List<IslandSpec> parts, Role role, string name)
+            {
+                foreach (IslandSpec s in parts)
+                {
+                    s.name = name + " " + (_islands.Count + 1);
+                    _islands.Add(s);
+                    _islandBlock.Add(BlockRadius(s));
+                    _islandCircles.AddRange(Circles(s));
+                    _islandGroup.Add(_groups);
+                    _islandRole.Add(role);
+                }
+                _groups++;
+            }
+
             // ------------------------------------------------------------ islands
 
             /// <summary>Radius round its centre inside which an island (with its shallows) can be.</summary>
@@ -860,11 +1661,12 @@ namespace SailSim
                 return s;
             }
 
-            bool TryAddIsland(IslandSpec s, float minGap, Role role = Role.Plain)
+            bool TryAddIsland(IslandSpec s, float minGap, Role role = Role.Plain, bool inWater = true)
             {
                 float blk = BlockRadius(s);
                 Vector2 c = new Vector2(s.x, s.z);
                 if (KeepClearance(c, blk) < 0f) return false;
+                if (inWater && OnLand(c)) return false;
                 for (int i = 0; i < _islands.Count; i++)
                 {
                     float d = (new Vector2(_islands[i].x, _islands[i].z) - c).magnitude;
@@ -973,16 +1775,30 @@ namespace SailSim
                 {
                     role = Role.Channel;
                     float axis = R(0f, 180f), w = R(15f, 45f), len = R(60f, 240f), gap = R(25f, 80f);
-                    Vector2 across = Dir(axis + 90f);
+                    Vector2 along = Dir(axis), across = Dir(axis + 90f);
                     for (int s = -1; s <= 1; s += 2)
                     {
-                        IslandSpec b = Blob(w, c + across * (s * (w + 0.5f * gap)));
-                        b.stretch = Mathf.Clamp(len / w, 1f, 8f);
-                        b.axisDeg = Mathf.Round(axis);
-                        b.shelfScale = R(0.15f, 0.3f);           // steep sides: the passage is deep
-                        b.roughness = R(0.2f, 0.6f);
-                        b.warp = 0f;                             // a passage that stays a passage
+                        // each side an island of its own: its own width, length, angle, offset along the passage and
+                        // ragged outline, with bulges and points on its outer side (the passage side stays clear)
+                        float ws = w * R(0.65f, 1.3f), ls = Mathf.Max(ws, len * R(0.55f, 1.15f));
+                        float maxTurn = Mathf.Asin(Mathf.Clamp01(0.35f * gap / (0.5f * ls))) * Mathf.Rad2Deg;
+                        Vector2 cs = c + across * (s * (ws + 0.5f * gap)) + along * (R(-0.25f, 0.25f) * len);
+                        IslandSpec b = Blob(ws, cs);
+                        b.stretch = Mathf.Clamp(ls / ws, 1f, 6f);
+                        b.axisDeg = Mathf.Round(axis + R(-1f, 1f) * Mathf.Min(10f, maxTurn));
+                        b.shelfScale = R(0.15f, 0.35f);          // steep sides: the passage is deep
+                        b.roughness = R(0.9f, 1.6f);
+                        b.warp = R(0.05f, 0.3f);                 // a little bent, the passage still a passage
                         parts.Add(b);
+                        int lumps = RInt(0, 3);
+                        for (int q = 0; q < lumps; q++)
+                        {
+                            Vector2 lc = cs + along * (R(-0.45f, 0.45f) * ls) + across * (s * R(0.4f, 1.1f) * ws);
+                            IslandSpec lump = Blob(ws * R(0.35f, 0.8f), lc);
+                            lump.stretch = R(1f, 2.5f);
+                            lump.roughness = R(0.6f, 1.4f);
+                            parts.Add(lump);
+                        }
                     }
                     whole = true;
                 }
@@ -1018,7 +1834,7 @@ namespace SailSim
                 foreach (IslandSpec s in parts)
                 {
                     List<Vector3> mine = Circles(s);
-                    bool ok = true;
+                    bool ok = !OnLand(new Vector2(s.x, s.z));
                     foreach (Vector3 m in mine)
                     {
                         if (KeepClearance(new Vector2(m.x, m.y), m.z) < 0f) { ok = false; break; }
@@ -1056,8 +1872,9 @@ namespace SailSim
 
             void PlaceIslands()
             {
-                _map.seabedDepth = Mathf.Round(R(18f, 30f));
+                if (_setting == MapSetting.Open) _map.seabedDepth = Mathf.Round(R(18f, 30f));
                 float density = _p.islands;
+                if (_setting == MapSetting.River) density = 0f;      // a river's islands come with the river (PlaceRiverFeatures)
                 Rect course = PointBounds(_plan.points);
                 Vector2 centre = course.center;
                 float extent = 0.5f * Mathf.Max(course.width, course.height);
@@ -1089,7 +1906,7 @@ namespace SailSim
                     int placed = 0;
                     if (_p.variety > 0f)
                     {
-                        if (Chance(0.5f * _p.variety)) PlaceCoast(centre, extent);
+                        if (_setting == MapSetting.Open && Chance(0.5f * _p.variety)) PlaceCoast(centre, extent);
                         for (int t = 0; t < target * 40 && placed < target; t++)
                         {
                             Vector2 c = new Vector2(R(area.xMin, area.xMax), R(area.yMin, area.yMax));
@@ -1109,8 +1926,8 @@ namespace SailSim
                     }
                 }
 
-                // the frame: big land round the outside, landmarks on the horizon
-                if (density > 0f ? Chance(0.8f) : Chance(0.4f))
+                // the frame: big land round the outside, landmarks on the horizon (open water and offshore of a coast)
+                if ((_setting == MapSetting.Open || _setting == MapSetting.Coast) && (density > 0f ? Chance(0.8f) : Chance(0.4f)))
                 {
                     int n = RInt(3, 6);
                     float a0 = R(0f, 360f);
@@ -1136,7 +1953,7 @@ namespace SailSim
             // ------------------------------------------------------------ looks (looks > 0)
 
             /// <summary>What a piece of scenery is, so its islands get a look that suits it.</summary>
-            internal enum Role { Plain, Single, Rocks, Chain, Crescent, Peninsula, Channel, LegChannel, Coast, Frame }
+            internal enum Role { Plain, Single, Rocks, Chain, Crescent, Peninsula, Channel, LegChannel, Coast, Frame, Groyne, Sandbar, ShoreRock }
 
             /// <summary>
             /// The islands' looks (IslandKind, colours, and the heights that go with them), from a stream of their own: the
@@ -1156,8 +1973,15 @@ namespace SailSim
                     while (j < _islands.Count && _islandGroup[j] == _islandGroup[i]) { meanR += _islands[j].radius; j++; }
                     meanR /= j - i;
                     Role role = _islandRole[i];
-                    bool on = look.Next01() < _p.looks;
+                    bool own = role == Role.Groyne || role == Role.Sandbar || role == Role.ShoreRock;   // those have their own look
+                    bool on = look.Next01() < _p.looks && !own;
                     IslandKind kind = GroupKind(role, meanR, look.Next01());
+                    if (_map.land != null && !own)
+                    {
+                        // with land round the water the islands are of the same rock and soil: mostly the land's own look
+                        on = true;
+                        if (look.Next01() < 0.7f) kind = _map.land.kind == IslandKind.Classic ? IslandKind.Green : _map.land.kind;
+                    }
                     int lookSeed = (int)(look.NextU() & 0x7FFFFFFFu) | 1;
                     for (int m = i; m < j; m++)
                     {
@@ -1288,7 +2112,8 @@ namespace SailSim
                 var boosts = new List<BoostPickupSpec>();
                 var patches = new List<WindPatchSpec>();
                 var npcs = new List<NpcRouteSpec>();
-                int maxPools = h > 0.7f ? 2 : 1;
+                int maxPools = _setting == MapSetting.Lake ? 0 : h > 0.7f ? 2 : 1;
+                bool whalesHere = _setting == MapSetting.Open || _setting == MapSetting.Coast;
 
                 for (int l = 0; l < _plan.Legs; l++)
                 {
@@ -1350,6 +2175,7 @@ namespace SailSim
 
                     // whales circling on the line
                     int nWhales = Chance(0.5f * h) ? (Chance(0.4f * h) ? 2 : 1) : 0;
+                    if (!whalesHere) nWhales = 0;
                     for (int i = 0; i < nWhales && whales.Count < 6; i++)
                     {
                         var wh = new WhaleSpec
@@ -1463,11 +2289,10 @@ namespace SailSim
                 _map.fogEnd = Mathf.Round(R(1300f, 2500f));
                 float total = 0f;
                 for (int l = 0; l < _plan.Legs; l++) total += _plan.LegLength(l);
-                _map.name = "Generated " + _seed;
+                _map.name = _setting == MapSetting.Open ? "Generated " + _seed : "Generated " + MapGenParams.SettingName(_setting) + " " + _seed;
                 _map.description = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "{0}, {1} legs, {2:0.0} km, wind {3:0.#} m/s from the {4}. {5}",
-                    MapGenParams.TemplateName(_template).Replace('_', '-'), _plan.Legs, total / 1000f,
-                    _map.windSpeed, Compass(_wind), Instruction(_map));
+                    "{0}{1}, {2} legs, {3:0.0} km, wind {4:0.#} m/s from the {5}. {6}",
+                    _courseName, _sceneName != null ? " on " + _sceneName : "", _plan.Legs, total / 1000f, _map.windSpeed, Compass(_wind), Instruction(_map));
             }
         }
     }

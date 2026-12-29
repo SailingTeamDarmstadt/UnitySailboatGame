@@ -170,6 +170,7 @@ namespace SailSim
             if (map.islands != null)
                 foreach (IslandSpec s in map.islands)
                 {
+                    if (s.name != null && s.name.StartsWith("Groyne")) continue;   // a jetty from the bank, not an island
                     float gap = (new Vector2(s.x, s.z) - p).magnitude - s.radius * Mathf.Max(1f, s.stretch);
                     if (gap < bestGap) { bestGap = gap; best = s; }
                 }

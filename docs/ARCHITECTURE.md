@@ -132,20 +132,23 @@ public class Hud : MonoBehaviour {        // IMGUI, drawn inside cam's viewport
 `IslandManager` evaluates one analytic heightfield for meshes, colliders and
 `GetTerrainHeight / GetWaterDepth`. Islands are either random (`settings`) or
 hand-placed (`authored`, an `IslandSpec[]`: centre, radius, height, `stretch`
-along `axisDeg`, roughness, shelf width).
+along `axisDeg`, roughness, shelf width). `land` (a `LandSpec`, `IslandManager.Land.cs`) adds land
+all round with the water carved out (lake basins, river channels, a sea beyond a coastline); the
+height is the highest of the land and the islands, and the land is built as LOD tiles with trees.
 
 ### Race (`Assets/Scripts/Race/`)
 
 ```csharp
 RaceMapDefinition   // islands + MarkSpec[] + CourseWaypoint[] + start slots; RaceMaps.Archipelago()
 MapGenerator        // Generate(seed, MapGenParams) -> RaceMapDefinition (deterministic), Check(map), Instruction(map);
-                    // uses IslandManager.Field (the island terrain without building it) to test depths
+                    // uses IslandManager.Field (the island terrain without building it) to test depths;
+                    // MapGenParams.setting: open water, lake, river or coast (RaceMapDefinition.land)
 RaceManager         // singleton: Build(map), Register(boat, name) -> RaceEntrant, Restart(),
                     // RaceClock (s since gun, < 0 before), WaypointPoint(i), events WaypointPassed / EntrantFinished
 RaceEntrant         // NextWaypoint, Started, Ocs, Finished, PassTimes[], MarkTouches
 FloatingMark        // kinematic buoy / committee boat riding the waves; reports touches
 CourseAutopilot     // IBoatControlSource that sails the course (tests, the vs-bot opponent)
-FloatingBarrel, BoostPickup, NpcBoat, rock spires   // course hazards built by HazardBuilder from
+FloatingBarrel, BoostPickup, NpcBoat, rocks awash  // course hazards built by HazardBuilder from
                     // the map's barrelFields / boostPickups / npcRoutes / rockClusters;
                     // RaceManager.IgnoreHazards(boat) lets autopilots pass through them
 BarrelMesh          // procedural steel drum (rims, hoops, worn paint, rust), cached per colour/variant

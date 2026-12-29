@@ -314,9 +314,9 @@ namespace SailSim.Protocol
             Send(loadedMsg);
         }
 
-        const float RockReach = 1.25f;      // a spire's waterline ring reaches up to 1.25 x its radius (HazardBuilder.Spire)
+        const float RockReach = 1.25f;      // a rock's waterline ring reaches up to 1.25 x its radius (HazardBuilder.Boulder)
 
-        /// <summary>loaded.hazards: the static hazards of the world as built (rock spires, barrels at their
+        /// <summary>loaded.hazards: the static hazards of the world as built (rocks, barrels at their
         /// anchors), each with how far from its point it reaches at the waterline. Whales, motorboats and
         /// whirlpools move and are not listed; with hazards off the list is empty.</summary>
         static List<object> Hazards(GameBootstrap boot)
@@ -793,6 +793,14 @@ namespace SailSim.Protocol
             return o;
         }
 
+        /// <summary>The surface current at the boat (rivers, whirlpools), m/s east and north; zero for a boat they leave alone.</summary>
+        static JsonObject CurrentJson(Vector3 p, Sailboat s)
+        {
+            EnvironmentManager env = EnvironmentManager.Instance;
+            Vector3 c = env != null && !s.ignoreSurfaceCurrents ? env.GetSurfaceCurrent(p) : Vector3.zero;
+            return new JsonObject().Add("east", c.x).Add("north", c.z);
+        }
+
         JsonObject BoatJson(BoatState b, bool hasCourse)
         {
             Sailboat s = b.racer.Boat;
@@ -817,6 +825,7 @@ namespace SailSim.Protocol
                 .Add("wind", new JsonObject().Add("direction", twFrom).Add("speed", new Vector2(tw.x, tw.z).magnitude))
                 .Add("apparent_wind", new JsonObject().Add("angle", awa).Add("speed", s.ApparentWindSpeed))
                 .Add("depth", islands != null ? (object)islands.GetWaterDepth(p) : null)
+                .Add("current", CurrentJson(p, s))
                 .Add("aground", b.aground)
                 .Add("collision", b.contacts.Count > 0)
                 .Add("capsized", s.IsCapsized);

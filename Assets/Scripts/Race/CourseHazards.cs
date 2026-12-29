@@ -488,8 +488,9 @@ namespace SailSim
                 foreach (RockClusterSpec c in map.rockClusters) BuildRocks(c, parent, rocks);
         }
 
-        // Jagged spires: a faceted cone per rock, wide under water, leaning a little, solid (convex collider).
-        // rocks gets (x, z, waterline radius) per spire, for the minimap.
+        // Rocks awash: a weathered boulder per rock, wide under water, a low rounded top 1-4 m above the water, solid
+        // (convex collider). rocks gets (x, z, waterline radius) per rock, for the minimap. The positions and waterline
+        // rings are drawn as they always were (the same stream, in the same order); the shape above has its own.
         static void BuildRocks(RockClusterSpec spec, Transform parent, List<Vector3> rocks)
         {
             var rng = new System.Random(spec.seed);
@@ -512,31 +513,52 @@ namespace SailSim
                 int sides = 5 + rng.Next(3);
                 Vector2 lean = new Vector2((float)rng.NextDouble() - 0.5f, (float)rng.NextDouble() - 0.5f) * (0.6f * r);
                 float twist = (float)rng.NextDouble() * 360f;
-                GameObject go = Spire(p, h, r, sides, lean, twist, rng, parent);
-                go.name = "Rock spire " + i;
+                // the old spire took three rings of jitter from the stream: the waterline ring keeps its own, the others
+                // are drawn and dropped, so the next rock lands where it always did
+                var water = new float[sides];
+                for (int k = 0; k < 3; k++)
+                    for (int j = 0; j < sides; j++)
+                    {
+                        float v = 0.75f + 0.5f * (float)rng.NextDouble();
+                        if (k == 1) water[j] = v;
+                    }
+                // the spec's height (4-13 m, the spires' scale) sets how tall the boulder is for its width
+                float top = Mathf.Clamp(r * (0.45f + 0.07f * h), 0.8f, 4.5f);
+                var shape = new System.Random(spec.seed * 7919 + i * 104729 + 17);
+                GameObject go = Boulder(p, top, r, sides, water, lean * 0.3f, twist, shape, parent);
+                go.name = "Rock " + i;
                 rocks.Add(new Vector3(p.x, p.y, r));
             }
         }
 
-        static GameObject Spire(Vector2 p, float h, float r, int sides, Vector2 lean, float twistDeg,
-                                System.Random rng, Transform parent)
+        static GameObject Boulder(Vector2 p, float top, float r, int sides, float[] water, Vector2 lean, float twistDeg,
+                                  System.Random rng, Transform parent)
         {
-            // rings: seabed-ish base, waterline, shoulder; then the tip
-            float[] ys = { -8f, 0f, h * 0.45f };
-            float[] rs = { r * 1.6f, r, r * 0.5f };
+            // more facets round than the waterline ring has: the waterline ring is the old one, the rings above it are
+            // drawn round it, narrowing to a broad, uneven top (a weathered rock, not a cone)
+            int n = sides * 2;
+            float[] ys = { -8f, 0f, 0.45f * top, 0.8f * top, top };
+            float[] rs = { 1.5f, 1f, 0.92f, 0.68f, 0.32f };
             var rings = new Vector3[ys.Length][];
+            float[] bump = new float[n];
+            for (int j = 0; j < n; j++) bump[j] = 0.85f + 0.3f * (float)rng.NextDouble();
             for (int k = 0; k < ys.Length; k++)
             {
-                rings[k] = new Vector3[sides];
-                float leanF = Mathf.Max(0f, ys[k]) / h;
-                for (int j = 0; j < sides; j++)
+                rings[k] = new Vector3[n];
+                float leanF = Mathf.Max(0f, ys[k]) / Mathf.Max(0.5f, top);
+                float y0 = ys[k];
+                for (int j = 0; j < n; j++)
                 {
-                    float ang = (twistDeg + 360f * j / sides) * Mathf.Deg2Rad;
-                    float rr = rs[k] * (0.75f + 0.5f * (float)rng.NextDouble());
-                    rings[k][j] = new Vector3(Mathf.Cos(ang) * rr + lean.x * leanF, ys[k], Mathf.Sin(ang) * rr + lean.y * leanF);
+                    float ang = (twistDeg + 360f * j / n) * Mathf.Deg2Rad;
+                    // the waterline: the old ring's jitter, between its corners
+                    float wj = 0.5f * (water[(j / 2) % sides] + water[((j + 1) / 2) % sides]);
+                    float jit = k <= 1 ? wj : bump[j] * (0.9f + 0.2f * (float)rng.NextDouble());
+                    float rr = r * rs[k] * jit;
+                    float y = k >= 2 ? y0 * (0.85f + 0.3f * (float)rng.NextDouble()) : y0;
+                    rings[k][j] = new Vector3(Mathf.Cos(ang) * rr + lean.x * leanF, y, Mathf.Sin(ang) * rr + lean.y * leanF);
                 }
             }
-            Vector3 tip = new Vector3(lean.x, h, lean.y);
+            Vector3 cap = new Vector3(lean.x, top * 1.06f, lean.y);
 
             var verts = new List<Vector3>();
             var tris = new List<int>();
@@ -547,22 +569,22 @@ namespace SailSim
                 tris.Add(i0); tris.Add(i0 + 1); tris.Add(i0 + 2);
             };
             for (int k = 0; k + 1 < ys.Length; k++)
-                for (int j = 0; j < sides; j++)
+                for (int j = 0; j < n; j++)
                 {
-                    int jn = (j + 1) % sides;
+                    int jn = (j + 1) % n;
                     tri(rings[k][j], rings[k + 1][j], rings[k][jn]);
                     tri(rings[k][jn], rings[k + 1][j], rings[k + 1][jn]);
                 }
-            int top = ys.Length - 1;
-            for (int j = 0; j < sides; j++) tri(rings[top][j], tip, rings[top][(j + 1) % sides]);
+            int last = ys.Length - 1;
+            for (int j = 0; j < n; j++) tri(rings[last][j], cap, rings[last][(j + 1) % n]);
 
-            var mesh = new Mesh { name = "RockSpire" };
+            var mesh = new Mesh { name = "Rock" };
             mesh.SetVertices(verts);
             mesh.SetTriangles(tris, 0);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
 
-            var go = new GameObject("Rock spire");
+            var go = new GameObject("Rock");
             go.transform.SetParent(parent, false);
             go.transform.position = new Vector3(p.x, 0f, p.y);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;

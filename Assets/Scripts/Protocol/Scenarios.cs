@@ -304,7 +304,7 @@ namespace SailSim.Protocol
                 .Add("paraphrases", paraphrases);
         }
 
-        static readonly string[] GeneratorKeys = { "seed", "template", "size", "islands", "variety", "looks", "hazards", "min_wind", "max_wind" };
+        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "min_wind", "max_wind" };
 
         /// <summary>options.generator: what MapGenerator makes (its seed is read by the caller).</summary>
         static MapGenParams GeneratorParams(Dictionary<string, object> g)
@@ -322,11 +322,20 @@ namespace SailSim.Protocol
                     throw new ProtocolError("bad_request", "options.generator.template must be any, windward_leeward, triangle, slalom or random, got '" + t + "'");
                 p.template = ct;
             }
+            if (Req.Has(g, "setting"))
+            {
+                string t = Req.String(g, "setting", "options.generator.setting");
+                MapSetting st;
+                if (!MapGenParams.TryParseSetting(t, out st))
+                    throw new ProtocolError("bad_request", "options.generator.setting must be open, lake, river, coast or any, got '" + t + "'");
+                p.setting = st;
+            }
             p.size = GenNumber(g, "size", 0.4, 2.5, p.size);
             p.islands = GenNumber(g, "islands", 0, 1, p.islands);
             p.variety = GenNumber(g, "variety", 0, 1, p.variety);
             p.looks = GenNumber(g, "looks", 0, 1, p.looks);
             p.hazards = GenNumber(g, "hazards", 0, 1, p.hazards);
+            p.current = GenNumber(g, "current", 0, 2, p.current);
             p.minWind = GenNumber(g, "min_wind", 2, 16, p.minWind);
             p.maxWind = GenNumber(g, "max_wind", 2, 16, p.maxWind);
             if (p.maxWind < p.minWind) throw new ProtocolError("bad_request", "options.generator: max_wind < min_wind");
