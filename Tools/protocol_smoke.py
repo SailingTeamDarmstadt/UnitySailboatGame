@@ -45,6 +45,16 @@ def check(cond, what):
         raise ProtocolFailure(what)
 
 
+def covers(got, want):
+    """Whether got holds everything in want. The protocol lets a server add fields to an object, so extra
+    keys are fine at any depth; lists must match in length and order, other values exactly."""
+    if isinstance(want, dict):
+        return isinstance(got, dict) and all(k in got and covers(got[k], v) for k, v in want.items())
+    if isinstance(want, list):
+        return isinstance(got, list) and len(got) == len(want) and all(map(covers, got, want))
+    return got == want
+
+
 class Client:
     """One session. request() sends a request and returns its reply; real-time pushes are kept."""
 
@@ -623,7 +633,7 @@ def test_buoys(url, args):
                        "options": {"hazards": False}}, "loaded")
         check(loaded["scenario"] == "sprint_buoys", f"name echoed: {loaded['scenario']}")
         want = [{**b, "radius": 0.8} for b in BUOY_SCENARIO["buoys"]]
-        check(loaded["buoys"] == want, f"buoys {loaded['buoys']}")
+        check(covers(loaded["buoys"], want), f"buoys {loaded['buoys']}")
         check("spare" not in loaded["course"]["marks"] and len(loaded["course"]["marks"]) == 5, "unused mark dropped")
 
         # steer straight at the green buoy 15 m ahead
@@ -660,7 +670,8 @@ def test_buoys(url, args):
             check(got_hazards is not None, "spec example: loaded lists hazards")
             for h in spec_hazards or []:
                 check(h in got_hazards, f"spec example hazard {h} is in loaded.hazards")
-            check(got == reply, f"spec example: {json.dumps(got)[:300]}")
+            differing = {k: got.get(k) for k, v in reply.items() if k not in got or not covers(got[k], v)}
+            check(not differing, f"spec example, differing fields: {json.dumps(differing)[:300]}")
         return ("archipelago: 7 buoys, land grid; inline: name echoed, 3 buoys, unused mark dropped; buoy hit = collision 'buoy'"
                 + ("; matches the spec's example" if pair else ""))
     finally:
