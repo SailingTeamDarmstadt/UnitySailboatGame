@@ -13,7 +13,10 @@ namespace SailSim
     {
         /// <summary>Land round the water; null (or one with no water in it) = the open sea, as always. Call Rebuild() after changing it.</summary>
         public LandSpec land;
-        public int maxLandTrees = 3500;
+        public int maxLandTrees = 8000;      // the tiles nearest the water get them first
+        public int maxLandBushes = 14000;    // bushes within 400 m of the water
+        public int maxLandReeds = 2500;      // reed clumps along lake and river banks
+        int _landBushesLeft, _landReedsLeft;
 
         LandRt _land;
 
@@ -512,10 +515,14 @@ namespace SailSim
             // nearest the water first (they get the trees first)
             tiles.Sort((x, y) => x.near.CompareTo(y.near));
             int treesLeft = s.trees ? Mathf.Max(0, maxLandTrees) : 0;
+            _landBushesLeft = s.trees ? Mathf.Max(0, maxLandBushes) : 0;
+            _landReedsLeft = s.trees && (s.seas == null || s.seas.Length == 0) ? Mathf.Max(0, maxLandReeds) : 0;
+            int bushes0 = _landBushesLeft, reeds0 = _landReedsLeft;
             foreach (LandTileInfo t in tiles)
                 BuildLandTile(t, origin + new Vector2(t.i * LandTile, t.j * LandTile), ref treesLeft);
-            Debug.Log(string.Format(System.Globalization.CultureInfo.InvariantCulture, "SailSim: land built: {0} tiles, {1} trees, {2} objects in {3:0} ms",
-                tiles.Count, (s.trees ? Mathf.Max(0, maxLandTrees) : 0) - treesLeft, _objects.Count - objectsBefore, watch.Elapsed.TotalMilliseconds));
+            Debug.Log(string.Format(System.Globalization.CultureInfo.InvariantCulture, "SailSim: land built: {0} tiles, {1} trees, {4} bushes, {5} reed clumps, {2} objects in {3:0} ms",
+                tiles.Count, (s.trees ? Mathf.Max(0, maxLandTrees) : 0) - treesLeft, _objects.Count - objectsBefore, watch.Elapsed.TotalMilliseconds,
+                bushes0 - _landBushesLeft, reeds0 - _landReedsLeft));
         }
 
         void BuildLandTile(LandTileInfo t, Vector2 o, ref int treesLeft)
@@ -549,7 +556,7 @@ namespace SailSim
                     mc.sharedMesh = col;
                 }
             }
-            if (decorations && treesLeft > 0 && t.near < 1200f) BuildLandTrees(t, o, go.transform, ref treesLeft);
+            if (decorations && (treesLeft > 0 || _landBushesLeft > 0) && t.near < 1200f) BuildLandTrees(t, o, go.transform, ref treesLeft);
         }
 
         /// <summary>
@@ -661,9 +668,9 @@ namespace SailSim
             Island L = _land.look;
             float density = Mathf.Clamp(s.treeDensity, 0f, 2f) * Mathf.Max(0.15f, L.treeDensity);
             // dense near the water, thinner far off (it is fog there anyway)
-            float k = t.near < 150f ? 1f : t.near < 500f ? 0.6f : 0.25f;
+            float k = t.near < 150f ? 1f : t.near < 500f ? 0.5f : 0.15f;
             int want = Mathf.Min(Mathf.RoundToInt(LandTile * LandTile * 0.0022f * density * k), treesLeft);
-            if (want <= 0) return;
+            if (want <= 0 && (_landBushesLeft <= 0 || t.near >= 400f)) return;
             SmallRng rng = new SmallRng(MixSeed(s.seed + 31 * t.i, 8000 + 977 * t.j));
             PropBuilder pb = new PropBuilder();
             Color trunkCol = new Color(0.33f, 0.26f, 0.19f);
@@ -683,6 +690,7 @@ namespace SailSim
                     if (w > -6f) continue;
                     float h = Height(p.x, p.y);
                     if (h < Mathf.Max(2f, L.sandTop + 1.2f)) continue;
+                    if (TreeBlocked(p.x, p.y)) continue;
                     float sx = Height(p.x + 1.5f, p.y) - h, sz = Height(p.x, p.y + 1.5f) - h;
                     if (Mathf.Abs(sx) > 0.9f || Mathf.Abs(sz) > 0.9f) continue;
                     if (VegCover(ref L, h, 1f - 1f / Mathf.Sqrt(1f + (sx * sx + sz * sz) / 2.25f), p.x, p.y) < 0.5f) continue;
@@ -707,6 +715,7 @@ namespace SailSim
                 }
             }
             treesLeft -= placed;
+            BuildLandBushes(t, o, pb);
             if (pb.v.Count == 0) return;
             Mesh m = new Mesh();
             m.name = "LandTrees_" + t.i + "_" + t.j;
@@ -729,6 +738,67 @@ namespace SailSim
             SetupRenderer(mr);
         }
     
+        /// <summary>
+        /// Bushes on a land tile (thick along the shore, in patches further in) and reeds along lake and river banks,
+        /// into the tile's tree mesh. From streams of their own, so the trees are those they always were.
+        /// </summary>
+        void BuildLandBushes(LandTileInfo t, Vector2 o, PropBuilder pb)
+        {
+            if (t.near >= 400f) return;
+            LandSpec s = _land.spec;
+            Island L = _land.look;
+            float vegK = Mathf.Clamp01(L.veg) * Mathf.Clamp(s.treeDensity, 0.3f, 1.5f);
+            if (L.kind == IslandKind.Sandy) vegK *= 0.7f;           // dune scrub, sparser
+            float k = t.near < 150f ? 1f : 0.5f;
+            int want = Mathf.Min(Mathf.RoundToInt(LandTile * LandTile * 0.004f * vegK * k), _landBushesLeft);
+            SmallRng rng = new SmallRng(MixSeed(s.seed + 53 * t.i, 12000 + 811 * t.j));
+            int placed = 0;
+            for (int attempt = 0; attempt < want * 3 && placed < want; attempt++)
+            {
+                Vector2 p = o + new Vector2(rng.Next01() * LandTile, rng.Next01() * LandTile);
+                float keep = rng.Next01(), size = rng.Range(0.6f, 1.5f), tall = rng.Range(0.7f, 1.2f), pick = rng.Next01();
+                float w = _land.Water(p.x, p.y);
+                if (w > -3f) continue;
+                // the bank is thick with them; further in, patches (and hedge lines where the noise ridges)
+                float inland = Mathf.Clamp01((-w - 10f) / 110f);
+                float patch = Mathf.PerlinNoise(p.x * 0.012f + 31.7f, p.y * 0.012f + 7.3f);
+                float ridge = 1f - Mathf.Abs(Mathf.PerlinNoise(p.x * 0.006f + 3.1f, p.y * 0.006f + 91.4f) - 0.5f) * 2f;
+                float chance = Mathf.Lerp(0.95f, 0.15f, inland) + 0.5f * Mathf.Max(0f, patch - 0.55f) + (ridge > 0.93f ? 0.7f : 0f);
+                if (keep > chance) continue;
+                if (TreeBlocked(p.x, p.y)) continue;
+                float h = Height(p.x, p.y);
+                if (h < Mathf.Max(0.8f, L.sandTop + 0.4f)) continue;
+                float sx = Height(p.x + 1.5f, p.y) - h, sz = Height(p.x, p.y + 1.5f) - h;
+                if (Mathf.Abs(sx) > 1.1f || Mathf.Abs(sz) > 1.1f) continue;
+                if (VegCover(ref L, h, 1f - 1f / Mathf.Sqrt(1f + (sx * sx + sz * sz) / 2.25f), p.x, p.y) < 0.35f) continue;
+                Color c = pick < 0.45f ? Color.Lerp(L.treeB, L.grassB, 0.35f) : pick < 0.8f ? Color.Lerp(L.treeA, L.treeB, 0.5f)
+                        : Color.Lerp(L.grassB, new Color(0.42f, 0.38f, 0.2f), 0.45f);      // some dry, brownish scrub
+                c.a = 1f;
+                pb.AddBush(new Vector3(p.x - o.x, h - 0.1f, p.y - o.y), size, size * tall * 1.3f, ref rng, c);
+                placed++;
+            }
+            _landBushesLeft -= placed;
+
+            // reeds: calm, low banks of lakes and rivers (not on rock), standing in the shallows and on the wet edge
+            if (_landReedsLeft <= 0 || t.near > 60f || L.kind == IslandKind.Rocky) return;
+            int reeds = Mathf.Min(Mathf.RoundToInt(70f * Mathf.Clamp01(L.veg + 0.3f)), _landReedsLeft), made = 0;
+            Color reedCol = Color.Lerp(new Color(0.36f, 0.42f, 0.18f), L.grassB, 0.3f), reedTip = new Color(0.62f, 0.55f, 0.32f);
+            for (int attempt = 0; attempt < 900 && made < reeds; attempt++)
+            {
+                Vector2 c0 = o + new Vector2(rng.Next01() * LandTile, rng.Next01() * LandTile);
+                float w = _land.Water(c0.x, c0.y);
+                if (w < -5f || w > 6f) continue;
+                float h = Height(c0.x, c0.y);
+                if (h < -0.7f || h > 0.5f) continue;
+                if (Mathf.PerlinNoise(c0.x * 0.03f + 5.5f, c0.y * 0.03f + 2.2f) < 0.45f) continue;   // in stretches, not everywhere
+                float sx = Height(c0.x + 2f, c0.y) - h, sz = Height(c0.x, c0.y + 2f) - h;
+                if (sx * sx + sz * sz > 0.8f) continue;                                               // only low, gentle banks
+                pb.AddReeds(new Vector3(c0.x - o.x, Mathf.Max(h, -0.25f), c0.y - o.y), rng.Range(1.2f, 2.8f), ref rng, reedCol, reedTip);
+                made++;
+            }
+            _landReedsLeft -= made;
+        }
+
         // ------------------------------------------------------------------ the river's current
 
         /// <summary>The river current at a point (m/s, x and z), zero without a flowing channel (see <see cref="LandChannel.flow"/>).</summary>

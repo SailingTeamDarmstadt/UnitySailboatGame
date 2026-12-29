@@ -136,6 +136,7 @@ namespace SailSim
             _hazardRoot = new GameObject("Hazards").transform;
             _hazardRoot.SetParent(transform, false);
             HazardBuilder.Build(map, _hazardRoot, _barrels, _pickups, _npcBoats, _rocks);
+            LandmarkBuilder.Build(map, _hazardRoot);
             _whales.Clear();
             _whirlpools.Clear();
             _windPatches.Clear();

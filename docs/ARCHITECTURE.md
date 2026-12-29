@@ -72,6 +72,10 @@ public class WaterSurface : MonoBehaviour {
     public Transform follow;   // mesh recentres under this (snapped to grid)
     // builds its own mesh + material in Awake; visuals must match GetWaterHeight
 }
+AppearanceSpec      // seed + optional overrides (Parse(dict, where) throws ArgumentException); Resolve(setting)
+Appearance          // Apply(spec, map) once per world after EnsureSun, before islands and water;
+                    // Current, Look (what was drawn), ProtocolJson(); null spec = the default look
+RainCurtain         // rain mesh that follows the camera about to render (SailSimRain.shader)
 ```
 
 ### Boat (`Assets/Scripts/Boat/`)
@@ -146,7 +150,20 @@ MapGenerator        // Generate(seed, MapGenParams) -> RaceMapDefinition (determ
 RaceManager         // singleton: Build(map), Register(boat, name) -> RaceEntrant, Restart(),
                     // RaceClock (s since gun, < 0 before), WaypointPoint(i), events WaypointPassed / EntrantFinished
 RaceEntrant         // NextWaypoint, Started, Ocs, Finished, PassTimes[], MarkTouches
-FloatingMark        // kinematic buoy / committee boat riding the waves; reports touches
+FloatingMark        // kinematic buoy / committee boat riding the waves; reports touches (standing: poles)
+BuoyLook, BuoyBuilder  // a buoy's shape, paint, topmark, size, number, weathering; one procedural mesh each
+                    // (MarkSpec.look, null = its MarkKind's own look); MarkBuilder builds every kind
+LandmarkSpec, LandmarkBuilder  // RaceMapDefinition.landmarks: lighthouses, piers, fish farms, ...; Build,
+                    // ProtocolJson (loaded.landmarks), Solid (loaded.land), TreeClearings (IslandManager.treeClear);
+                    // models in LandmarkModels.cs, one vertex coloured mesh each (LandmarkMeshes.cs)
+MapGenerator.NavMarks / .Landmarks  // PlaceNavMarks / PlaceLandmarks, each on a random stream of its own; then KeepSailable
+                    // runs the public Check (landmarks' solid parts included) and drops added buoys, then landmarks,
+                    // until it passes: the generator's own grid lies differently, so it can miss a gap a cell wide
+MapFeatureSpec, MapFeatures  // RaceMapDefinition.features (MapGenerator.Features.cs, RecordFeatures: geometry
+                    // only, no draws); ProtocolJson -> loaded.features
+GroundTruth         // (Sim/) segmentation, instance, depth and boxes for a camera (SailSimGT*.shaders; the water
+                    // one repeats SailSimWater's wave displacement: change both together); GroundTruthTag
+WaterEffects        // (Environment/) per-camera planar reflection, wakes of the nearest boats, foam objects
 CourseAutopilot     // IBoatControlSource that sails the course (tests, the vs-bot opponent)
 FloatingBarrel, BoostPickup, NpcBoat, rocks awash  // course hazards built by HazardBuilder from
                     // the map's barrelFields / boostPickups / npcRoutes / rockClusters;

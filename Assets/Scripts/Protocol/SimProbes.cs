@@ -88,6 +88,33 @@ namespace SailSim.Protocol
 
         public static byte[] Render(SailboatEnv env, Sailboat boat, string camera, int width, int height, bool png)
         {
+            GroundTruth.Frame gt;
+            return Render(env, boat, camera, width, height, png, true, false, null, out gt);
+        }
+
+        /// <summary>
+        /// The camera image (rgb: else null) and, with groundTruth, the ground truth of the same camera pose and moment
+        /// (<see cref="GroundTruth"/>; null when it cannot be rendered). boatId names the boats in it.
+        /// </summary>
+        public static byte[] Render(SailboatEnv env, Sailboat boat, string camera, int width, int height, bool png, bool rgb,
+                                    bool groundTruth, Func<Sailboat, string> boatId, out GroundTruth.Frame gt)
+        {
+            gt = null;
+            Camera cam = Pose(boat, camera);
+            byte[] img = null;
+            if (rgb)
+            {
+                Texture2D tex = env.CaptureFrame(width, height, cam);
+                if (tex == null) return null;
+                img = png ? tex.EncodeToPNG() : tex.EncodeToJPG(90);
+            }
+            if (groundTruth) gt = GroundTruth.Render(cam, width, height, boat, boatId);
+            return img;
+        }
+
+        /// <summary>The protocol camera, set up as the main camera and posed for camera on boat.</summary>
+        static Camera Pose(Sailboat boat, string camera)
+        {
             if (s_cam == null)
             {
                 var go = new GameObject("Protocol camera");
@@ -112,9 +139,7 @@ namespace SailSim.Protocol
                 s_cam.transform.SetPositionAndRotation(new Vector3(p.x, 400f, p.z), Quaternion.Euler(90f, 0f, 0f));
             }
             else BoatCameras.Apply(s_cam, camera, p, q);   // onboard, chase (poses shared with the video recorder)
-            Texture2D tex = env.CaptureFrame(width, height, s_cam);
-            if (tex == null) return null;
-            return png ? tex.EncodeToPNG() : tex.EncodeToJPG(90);
+            return s_cam;
         }
     }
 }

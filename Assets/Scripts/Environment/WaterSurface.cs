@@ -45,11 +45,18 @@ namespace SailSim
         static readonly int IdReference = Shader.PropertyToID("_ReferenceStrength");
         static readonly int IdGrid = Shader.PropertyToID("_GridStrength");
         static readonly int IdDetail = Shader.PropertyToID("_DetailStrength");
+        static readonly int IdWaterLight = Shader.PropertyToID("_WaterLight");
+        static readonly int IdShallowTint = Shader.PropertyToID("_ShallowTint");
+        static readonly int IdSand = Shader.PropertyToID("_SandColor");
+        static readonly int IdSss = Shader.PropertyToID("_SssColor");
+        static readonly int IdShallowDepth = Shader.PropertyToID("_ShallowDepth");
 
         void Awake()
         {
             transform.rotation = Quaternion.identity;
             transform.localScale = Vector3.one;
+            // the built-in Water layer: the planar reflection leaves it out (split screen puts the grids on 29 / 30)
+            if (gameObject.layer == 0) gameObject.layer = WaterEffects.WaterLayer;
             BuildMesh();
             BuildMaterial();
             UpdatePosition();
@@ -60,6 +67,12 @@ namespace SailSim
         {
             UpdatePosition();
             UpdateMaterial();
+        }
+
+        /// <summary>Per camera, just before it draws this grid: reflection, foam objects, wakes (WaterEffects).</summary>
+        void OnWillRenderObject()
+        {
+            WaterEffects.BeforeWaterDraw(Camera.current, this);
         }
 
         void OnDestroy()
@@ -172,6 +185,24 @@ namespace SailSim
                 return;
             }
 
+            // an appearance (Appearance.cs) sets the colours and the fog; the default look keeps the fields
+            AppearanceLook look = Appearance.Look;
+            if (look != null)
+            {
+                deepColor = look.deep;
+                shallowColor = look.shallow;
+                crestColor = look.crest;
+                skyColor = look.waterSky;
+                horizonColor = look.horizon;
+                fogStart = look.fogStart;
+                fogEnd = look.fogEnd;
+                _mat.SetColor(IdWaterLight, look.waterLight);
+                _mat.SetColor(IdShallowTint, look.shallowTint);
+                _mat.SetColor(IdSand, look.sand);
+                _mat.SetColor(IdSss, look.sss);
+                _mat.SetFloat(IdShallowDepth, look.shallowDepth);
+            }
+
             _mat.SetColor(IdDeep, deepColor);
             _mat.SetColor(IdShallow, shallowColor);
             _mat.SetColor(IdCrest, crestColor);
@@ -191,6 +222,8 @@ namespace SailSim
                 toSun = -l.transform.forward;
                 sc = l.color * l.intensity;
             }
+            // under cloud the sun is a glow, not a glint
+            if (look != null) sc *= 0.05f + 0.95f * look.sunDisc * look.sunDisc;
             _mat.SetVector(IdSunDir, new Vector4(toSun.x, toSun.y, toSun.z, 0f));
             _mat.SetColor(IdSunColor, sc);
 

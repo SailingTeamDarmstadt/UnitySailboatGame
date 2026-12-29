@@ -60,6 +60,18 @@ namespace SailSim
         /// (at most 15 % of minWind, so every leg can be sailed against it), 0 = still water, up to 2.
         /// </summary>
         public float current = 1f;
+        /// <summary>
+        /// Navigation marks and other buoys besides the course: lateral marks along channels and rivers, cardinal marks
+        /// round dangers, safe water and special marks, moorings, fishing floats, channel poles; and course marks of
+        /// varied shapes and colours. 0 = none (the course marks as they always were), 1 = plenty. Negative = as 'variety'.
+        /// Drawn from a stream of its own: the course, islands and hazards are the same as with 0.
+        /// </summary>
+        public float navMarks = -1f;
+        /// <summary>
+        /// Built things: lighthouses, piers and jetties, fish farms, moored boats, breakwaters, houses, bridges, ...
+        /// 0 = none, 1 = plenty. Negative = as 'variety'. Drawn from a stream of its own, like navMarks.
+        /// </summary>
+        public float landmarks = -1f;
         /// <summary>Arcade boat (like Island Sprint) or the realistic one (like Archipelago).</summary>
         public bool arcade = true;
         /// <summary>Mean wind speed range, m/s; the direction is drawn from the seed (any).</summary>
@@ -76,6 +88,8 @@ namespace SailSim
             looks = Mathf.Clamp01(float.IsNaN(looks) ? 0f : looks);
             hazards = Mathf.Clamp01(float.IsNaN(hazards) ? 0.5f : hazards);
             current = Mathf.Clamp(float.IsNaN(current) ? 1f : current, 0f, 2f);
+            navMarks = float.IsNaN(navMarks) || navMarks < 0f ? variety : Mathf.Clamp01(navMarks);
+            landmarks = float.IsNaN(landmarks) || landmarks < 0f ? variety : Mathf.Clamp01(landmarks);
             minWind = Mathf.Clamp(float.IsNaN(minWind) ? 5f : minWind, 2f, 16f);
             maxWind = Mathf.Clamp(float.IsNaN(maxWind) ? 9f : maxWind, minWind, 16f);
             if (!Enum.IsDefined(typeof(CourseTemplate), template)) template = CourseTemplate.Any;
@@ -149,10 +163,10 @@ namespace SailSim
     /// sailable without a long detour (A*). A map that fails is drawn again from the next attempt's
     /// stream; a solid hazard that would block a leg is left out.
     /// </summary>
-    public static class MapGenerator
+    public static partial class MapGenerator
     {
         /// <summary>Bumped whenever the same seed and parameters give a different map.</summary>
-        public const int Version = 1;
+        public const int Version = 2;
         public const int MaxAttempts = 100;
         /// <summary>m: shallower water counts as land in the checks (3 m, the bot's limit on flat water, + 1.5 m waves).</summary>
         public const float Shallow = 4.5f;
@@ -200,6 +214,7 @@ namespace SailSim
             var grid = Grid.ForMap(map, field, shallow, 120f);
             StampMarks(grid, map);
             StampSolidHazards(grid, map);
+            StampLandmarks(grid, map);
             return CheckCourse(grid, field, plan, map.startSlots);
         }
 
@@ -531,6 +546,22 @@ namespace SailSim
             foreach (BarrelFieldSpec b in map.barrelFields) StampBarrels(grid, b);
         }
 
+        /// <summary>The solid parts of the landmarks (piers, pens, bases), as PlaceLandmarks stamps them.</summary>
+        static void StampLandmarks(Grid grid, RaceMapDefinition map)
+        {
+            if (map.landmarks == null) return;
+            foreach (LandmarkSpec s in map.landmarks)
+            {
+                if (s.parts == null) continue;
+                foreach (LandmarkPart p in s.parts)
+                {
+                    if (!p.solid) continue;
+                    if (p.round) grid.StampCircle(p.Position, 0.5f * p.width + 2f);
+                    else grid.StampRect(p.Position, Dir(p.heading), 0.5f * p.length + 2f, 0.5f * p.width + 2f);
+                }
+            }
+        }
+
         static void StampRocks(Grid g, RockClusterSpec r) { g.StampCircle(r.center, r.radius * 1.25f + 4f); }
         static void StampWhirlpool(Grid g, WhirlpoolSpec w) { g.StampCircle(w.center, w.radius + 4f); }
         static void StampBarrels(Grid g, BarrelFieldSpec b)
@@ -599,7 +630,7 @@ namespace SailSim
 
         // ================================================================== the builder
 
-        sealed class Builder
+        sealed partial class Builder
         {
             readonly int _seed;
             readonly int _attempt;
@@ -670,6 +701,13 @@ namespace SailSim
                 StampMarks(_grid, _map);
                 if (CheckCourse(_grid, _field, _plan, _map.startSlots) != null) return null;
                 if (_p.hazards > 0f) PlaceHazards();
+                int marksBefore = _map.marks.Length;
+                if (_p.landmarks > 0f) PlaceLandmarks();
+                int marksLandmarks = _map.marks.Length;
+                if (_p.navMarks > 0f) PlaceNavMarks();
+                if (_map.marks.Length > marksBefore || (_map.landmarks != null && _map.landmarks.Length > 0))
+                    KeepSailable(marksBefore, marksLandmarks);
+                RecordFeatures();
                 Finish();
                 return _map;
             }
@@ -1144,6 +1182,7 @@ namespace SailSim
 
                 // arms and bays reaching into the land (they only add water)
                 var probe = new IslandManager.Field(new IslandSpec[0], _map.seabedDepth, l);
+                _lakeArmFrom = basins.Count;
                 int arms = RInt(0, 4);
                 for (int a = 0; a < arms; a++)
                 {
@@ -1709,6 +1748,8 @@ namespace SailSim
                 var parts = new List<IslandSpec>();
                 whole = false;
                 role = Role.Single;
+                _pendingCrescent = null;
+                _pendingArms = null;
                 float k = _rng.Next01();
                 if (k < 0.24f)                       // one island: a rock to a big one, round to long, smooth to ragged
                 {
@@ -1753,6 +1794,7 @@ namespace SailSim
                     float r = rc * R(0.18f, 0.32f);
                     for (int i = 0; i < n; i++)
                         parts.Add(Blob(r * R(0.75f, 1.2f), c + Dir(a0 + span * i / (n - 1)) * rc));
+                    _pendingCrescent = new[] { c.x, c.y, rc, a0, span, r };
                 }
                 else if (k < 0.78f)                  // a big island with headlands and peninsulas
                 {
@@ -1769,6 +1811,8 @@ namespace SailSim
                         int m = RInt(1, 3);
                         for (int j = 0; j < m; j++)
                             parts.Add(Blob(r * (1f - 0.2f * j), c + Dir(a + R(-12f, 12f)) * (r0 * out0 + 1.3f * r * j)));
+                        Vector2 tip = c + Dir(a) * (r0 * out0 + 1.3f * r * (m - 1) + r * (1f - 0.2f * (m - 1)));
+                        (_pendingArms ?? (_pendingArms = new List<Vector3>())).Add(new Vector3(a, tip.x, tip.y));
                     }
                 }
                 else                                 // a channel: two long islands side by side, a narrow passage between
@@ -1856,6 +1900,7 @@ namespace SailSim
                     _islandRole.Add(role);
                 }
                 _groups++;
+                NoteGroupShape(role);
                 return true;
             }
 
@@ -2287,6 +2332,7 @@ namespace SailSim
                 _map.countdownSeconds = 10f;
                 _map.fogStart = Mathf.Round(R(250f, 400f));
                 _map.fogEnd = Mathf.Round(R(1300f, 2500f));
+                _map.setting = MapGenParams.SettingName(_setting);
                 float total = 0f;
                 for (int l = 0; l < _plan.Legs; l++) total += _plan.LegLength(l);
                 _map.name = _setting == MapSetting.Open ? "Generated " + _seed : "Generated " + MapGenParams.SettingName(_setting) + " " + _seed;

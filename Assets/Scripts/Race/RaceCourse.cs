@@ -12,7 +12,18 @@ namespace SailSim
         CommitteeBoat,   // anchored motor boat at the starboard end of the line
         PortHand,        // red can: keep on port when following the buoyage direction
         StarboardHand,   // green cone: keep on starboard
-        IsolatedDanger   // black / red pillar with two balls: rock with navigable water around it
+        IsolatedDanger,  // black / red pillar with two balls: rock with navigable water around it
+        // navigation marks and other buoys of the generated maps (MapGenerator.NavMarks, MarkBuilder)
+        CardinalNorth,   // black over yellow, two cones pointing up: safe water to the north
+        CardinalEast,    // black yellow black, cones base to base
+        CardinalSouth,   // yellow over black, two cones pointing down
+        CardinalWest,    // yellow black yellow, cones point to point
+        SafeWater,       // red and white vertical stripes, a red ball on top: fairway, channel entrance
+        SpecialMark,     // yellow, a yellow X on top: fish farms, swimming areas, cables
+        Mooring,         // white or orange ball a boat ties up to
+        FishingFloat,    // small float with a flag pole: pots and nets
+        ChannelPole,     // pole or withy standing in shallow water
+        RacingMark       // an inflatable racing mark the course does not use (laid for another course)
     }
 
     [Serializable]
@@ -23,6 +34,8 @@ namespace SailSim
         public float x;
         public float z;
         public string label;
+        /// <summary>How the buoy looks (shape, colours, size, a number on it); null = its kind's own look.</summary>
+        public BuoyLook look;
 
         public MarkSpec() { }
 
@@ -206,6 +219,12 @@ namespace SailSim
         public WindPatchSpec[] windPatches = new WindPatchSpec[0];
         /// <summary>Land round the water (lakes, rivers, coasts); none (no water shapes in it) = the open sea.</summary>
         public LandSpec land;
+        /// <summary>Built things: lighthouses, piers, fish farms, moored boats, ... (LandmarkBuilder). Scenery and obstacles.</summary>
+        public LandmarkSpec[] landmarks = new LandmarkSpec[0];
+        /// <summary>Named natural places (bays, headlands, river bends, ...) for instructions; MapFeatures.</summary>
+        public MapFeatureSpec[] features = new MapFeatureSpec[0];
+        /// <summary>The generator's setting ("open", "lake", "river", "coast"), for the appearance (water colour, ...).</summary>
+        public string setting = "open";
 
         public Vector3 StartPosition(int slot)
         {

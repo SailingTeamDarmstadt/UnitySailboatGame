@@ -228,6 +228,7 @@ namespace SailSim.Protocol
                 .Add("simulator", "unity-sailboat").Add("simulator_version", ProtocolServer.SimulatorVersion)
                 .Add("mode", mode).Add("tick", 1.0 / _ticksPerSecond)   // the project's 2822399/141120000 s, i.e. 0.02 s
                 .Add("cameras", ProtocolCameras.Available ? new List<object>(ProtocolCameras.Names) : new List<object>())
+                .Add("render_layers", ProtocolCameras.Available ? new List<object>(Layers) : new List<object>())
                 .Add("options", new List<object>(Scenarios.Options))
                 .Add("max_boats", Scenarios.MaxBoats));
         }
@@ -309,7 +310,11 @@ namespace SailSim.Protocol
                 .Add("start_time", _plan.startTime.HasValue ? (object)_plan.startTime.Value : null)
                 .Add("buoys", _plan.buoys)
                 .Add("hazards", Hazards(boot))
+                .Add("landmarks", LandmarkBuilder.ProtocolJson(boot.Race != null ? boot.Race.Map : null))
+                .Add("features", MapFeatures.ProtocolJson(boot.Race != null ? boot.Race.Map : null))
                 .Add("land", LandGrid(boot));
+            object look = Appearance.ProtocolJson();
+            if (look != null) loadedMsg.Add("appearance", look);
             if (_plan.instruction != null) loadedMsg.Add("instruction", _plan.instruction);   // absent for inline scenarios
             Send(loadedMsg);
         }
@@ -364,6 +369,7 @@ namespace SailSim.Protocol
             int rows = Mathf.CeilToInt((r.yMax + LandMargin - n0) / LandCell);
             var mask = new List<object>(rows);
             var sb = new System.Text.StringBuilder(cols);
+            RaceMapDefinition map = boot.Race != null ? boot.Race.Map : null;
             for (int i = 0; i < rows; i++)
             {
                 sb.Length = 0;
@@ -371,7 +377,9 @@ namespace SailSim.Protocol
                 for (int j = 0; j < cols; j++)
                 {
                     float x = e0 + (j + 0.5f) * LandCell;
-                    sb.Append(islands.GetWaterDepth(new Vector3(x, 0f, z)) < LandDepth ? '1' : '0');
+                    bool solid = islands.GetWaterDepth(new Vector3(x, 0f, z)) < LandDepth
+                              || (map != null && LandmarkBuilder.Solid(map, x, z));
+                    sb.Append(solid ? '1' : '0');
                 }
                 mask.Add(sb.ToString());
             }
@@ -421,7 +429,8 @@ namespace SailSim.Protocol
                 {
                     Color c;
                     if (m == null || !plan.tints.TryGetValue(m.id, out c)) continue;
-                    foreach (MeshRenderer r in m.GetComponentsInChildren<MeshRenderer>()) r.material.color = c;
+                    foreach (MeshRenderer r in m.GetComponentsInChildren<MeshRenderer>())
+                        foreach (Material mat in r.materials) mat.color = c;
                 }
             }
             if (_lockstep) SetInterpolation(RigidbodyInterpolation.None);
@@ -860,12 +869,69 @@ namespace SailSim.Protocol
             NeedReset();
             BoatState b;
             if (!_byId.TryGetValue(boat, out b)) throw new ProtocolError("unknown_boat", "no boat '" + boat + "' in this session");
-            byte[] img = ProtocolCameras.Render(_boot.Env, b.racer.Boat, camera, (int)width, (int)height, format == "png");
-            if (img == null) throw new ProtocolError("unsupported", "could not render (no camera)");
-            Send(new JsonObject()
+            bool rgb, seg, inst, depth, boxes;
+            RenderLayers(req, out rgb, out seg, out inst, out depth, out boxes);
+            bool gtWanted = seg || inst || depth || boxes;
+            if (gtWanted && !GroundTruth.Available) throw new ProtocolError("unsupported", "ground truth layers cannot be rendered on this graphics device");
+            GroundTruth.Frame gt;
+            byte[] img = ProtocolCameras.Render(_boot.Env, b.racer.Boat, camera, (int)width, (int)height, format == "png", rgb, gtWanted,
+                                                sb => { BoatState st; return _byBoat.TryGetValue(sb, out st) ? st.id : null; }, out gt);
+            if (rgb && img == null) throw new ProtocolError("unsupported", "could not render (no camera)");
+            if (gtWanted && gt == null) throw new ProtocolError("unsupported", "could not render the ground truth");
+            var msg = new JsonObject()
                 .Add("type", "render").Add("re", id).Add("time", Seconds(_ticks))
-                .Add("boat", boat).Add("camera", camera).Add("width", width).Add("height", height)
-                .Add("format", format).Add("data", Convert.ToBase64String(img)));
+                .Add("boat", boat).Add("camera", camera).Add("width", width).Add("height", height);
+            if (rgb) msg.Add("format", format).Add("data", Convert.ToBase64String(img));
+            if (gtWanted)
+            {
+                // images are PNGs, top row first; pixel (x, y) from the top left
+                msg.Add("classes", GroundTruth.ClassLegend());
+                if (seg) msg.Add("segmentation", new JsonObject().Add("encoding", "png").Add("bits", 8)
+                    .Add("data", Convert.ToBase64String(GroundTruth.ClassPng(gt))));
+                if (inst) msg.Add("instance", new JsonObject().Add("encoding", "png").Add("bits", 16)
+                    .Add("data", Convert.ToBase64String(GroundTruth.InstancePng(gt))));
+                if (depth) msg.Add("depth", new JsonObject().Add("encoding", "png").Add("bits", 16).Add("unit", DepthUnit)
+                    .Add("meaning", "distance from the camera along the view ray, m = value * unit; 0 = sky, 65535 = that far or more")
+                    .Add("data", Convert.ToBase64String(GroundTruth.DistancePng(gt, DepthUnit))));
+                if (inst || boxes) msg.Add("objects", ObjectsJson(GroundTruth.Objects(gt)));
+            }
+            Send(msg);
+        }
+
+        public static readonly string[] Layers = { "rgb", "segmentation", "instance", "depth", "boxes" };
+        const float DepthUnit = 0.1f;   // m per depth step: 0.1 m up to 6.5 km
+
+        /// <summary>render.layers: which images come back (default ["rgb"], the camera image alone).</summary>
+        static void RenderLayers(Dictionary<string, object> req, out bool rgb, out bool seg, out bool inst, out bool depth, out bool boxes)
+        {
+            rgb = true; seg = inst = depth = boxes = false;
+            if (!Req.Has(req, "layers")) return;
+            List<object> layers = Req.OptList(req, "layers");
+            if (layers == null || layers.Count == 0) throw new ProtocolError("bad_request", "layers: a non-empty list of " + string.Join(", ", Layers));
+            rgb = false;
+            foreach (object o in layers)
+            {
+                string l = o as string;
+                if (l == null || Array.IndexOf(Layers, l) < 0)
+                    throw new ProtocolError("bad_request", "unknown layer '" + o + "' (known: " + string.Join(", ", Layers) + ")");
+                if (l == "rgb") rgb = true;
+                else if (l == "segmentation") seg = true;
+                else if (l == "instance") inst = true;
+                else if (l == "depth") depth = true;
+                else boxes = true;
+            }
+        }
+
+        static List<object> ObjectsJson(List<Dictionary<string, object>> objects)
+        {
+            var list = new List<object>(objects.Count);
+            foreach (Dictionary<string, object> d in objects)
+            {
+                var o = new JsonObject();
+                foreach (KeyValuePair<string, object> kv in d) o.Add(kv.Key, kv.Value);
+                list.Add(o);
+            }
+            return list;
         }
 
         // ------------------------------------------------------------------ output

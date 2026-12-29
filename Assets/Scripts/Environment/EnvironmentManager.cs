@@ -45,6 +45,13 @@ namespace SailSim
         static readonly int IdDipA = Shader.PropertyToID("_SailSimDipA");
         static readonly int IdDipB = Shader.PropertyToID("_SailSimDipB");
         static readonly int IdDipCount = Shader.PropertyToID("_SailSimDipCount");
+        static readonly int IdWindA = Shader.PropertyToID("_SailSimWindA");
+        static readonly int IdWindB = Shader.PropertyToID("_SailSimWindB");
+        static readonly int IdWindPatch = Shader.PropertyToID("_SailSimWindPatch");
+        static readonly int IdWindPatchCount = Shader.PropertyToID("_SailSimWindPatchCount");
+        /// <summary>Wind patches the water shader draws (gust and calm circles); the nearest to the origin first.</summary>
+        public const int MaxShaderWindPatches = 8;
+        readonly Vector4[] _gWindPatch = new Vector4[MaxShaderWindPatches];
 
         // ---- wave components ----
         int _count;
@@ -270,7 +277,29 @@ namespace SailSim
             Shader.SetGlobalVectorArray(IdDipA, _gDipA);
             Shader.SetGlobalVectorArray(IdDipB, _gDipB);
             Shader.SetGlobalFloat(IdDipCount, n);
+            PushWindGlobals();
         }
+
+        /// <summary>
+        /// The wind field for the water shader (gust and calm patches on the water, whitecaps): the same function as
+        /// <see cref="GetWind"/>'s speed. _SailSimWindA = (towards x, towards z, mean speed, gust strength),
+        /// _SailSimWindB = (gust period, front travel speed, gust phase 0..2 packed in _SailSimWindC), the patches as
+        /// (x, z, radius, factor).
+        /// </summary>
+        void PushWindGlobals()
+        {
+            if (wind == null) return;
+            float fromRad = wind.directionDeg * Mathf.Deg2Rad;
+            float tx = -Mathf.Sin(fromRad), tz = -Mathf.Cos(fromRad);
+            Shader.SetGlobalVector(IdWindA, new Vector4(tx, tz, wind.speed, Mathf.Max(0f, wind.gustStrength)));
+            Shader.SetGlobalVector(IdWindB, new Vector4(Mathf.Max(0.5f, wind.gustPeriod), Mathf.Max(2f, wind.speed), _gustPhase[0], _gustPhase[1]));
+            Shader.SetGlobalVector(IdWindC, new Vector4(_gustPhase[2], 0f, 0f, 0f));
+            int m = Mathf.Min(_windPatches.Count, MaxShaderWindPatches);
+            for (int i = 0; i < MaxShaderWindPatches; i++) _gWindPatch[i] = i < m ? _windPatches[i] : Vector4.zero;
+            Shader.SetGlobalVectorArray(IdWindPatch, _gWindPatch);
+            Shader.SetGlobalFloat(IdWindPatchCount, m);
+        }
+        static readonly int IdWindC = Shader.PropertyToID("_SailSimWindC");
 
         // ---- surface dips (whirlpool funnels): the water surface pulled down round a centre.
         // Shape (must stay identical to DipHeight in SailSimWater.shader), u = d / radius, a = 1 - u:

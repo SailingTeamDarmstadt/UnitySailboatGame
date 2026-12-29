@@ -157,9 +157,10 @@ namespace SailSim
             for (int side = -1; side <= 1; side += 2)
             {
                 Vector3 p = Section(0.845f, side > 0 ? -0.1f : Mathf.PI + 0.1f);
-                var eye = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                Object.DestroyImmediate(eye.GetComponent<Collider>());
-                eye.name = "Eye";
+                // not CreatePrimitive: its SphereCollider is stripped from player builds and logs an error
+                var eye = new GameObject("Eye");
+                eye.AddComponent<MeshFilter>().sharedMesh = MarkBuilder.SphereMesh();
+                eye.AddComponent<MeshRenderer>();
                 eye.transform.SetParent(transform, false);
                 eye.transform.localPosition = p * 0.985f + new Vector3(0f, 0f, p.z * 0.015f);
                 eye.transform.localScale = new Vector3(0.16f, 0.13f, 0.18f);

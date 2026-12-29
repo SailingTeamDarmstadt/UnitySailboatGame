@@ -65,7 +65,7 @@ namespace SailSim.Protocol
     {
         public const int MaxBoats = 8;
         public const float DefaultRoundingRadius = 250f;
-        public static readonly string[] Options = { "physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards", "generator" };
+        public static readonly string[] Options = { "physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards", "generator", "appearance" };
         /// <summary>The scenario name of <see cref="MapGenerator"/>'s maps (options.generator sets what it makes).</summary>
         public const string GeneratedName = "generated";
         public static readonly string[] Profiles = { "arcade", "realistic" };
@@ -118,6 +118,12 @@ namespace SailSim.Protocol
             bool collisions = options.ContainsKey("boat_collisions") ? Req.Bool(options, "boat_collisions", "options.boat_collisions") : true;
             plan.randomiseHazards = options.ContainsKey("randomise_hazards") && Req.Bool(options, "randomise_hazards", "options.randomise_hazards");
             Dictionary<string, object> generator = Req.Has(options, "generator") ? Req.Object(options, "generator", "options.generator") : null;
+            AppearanceSpec appearance = null;
+            if (Req.Has(options, "appearance"))
+            {
+                try { appearance = AppearanceSpec.Parse(Req.Object(options, "appearance", "options.appearance"), "options.appearance"); }
+                catch (ArgumentException e) { throw new ProtocolError("bad_request", e.Message); }
+            }
             var inlineProbe = scenario as Dictionary<string, object>;
             bool generatedBase = GeneratedName.Equals(scenario as string)
                 || (inlineProbe != null && GeneratedName.Equals(inlineProbe.ContainsKey("map") ? inlineProbe["map"] as string : null));
@@ -210,19 +216,19 @@ namespace SailSim.Protocol
             foreach (MarkSpec m in BuoyMarks(setup.map))
             {
                 InlineScenario.BuoySpec sb;
-                object color = KindColor(m.kind);
                 if (scenarioBuoys != null && scenarioBuoys.TryGetValue(m.id, out sb))
                 {
-                    color = sb.color;
                     if (sb.tint) plan.tints[m.id] = sb.rgb;
+                    plan.buoys.Add(BuoyJson(m, sb.color, "buoy"));
                 }
-                plan.buoys.Add(new JsonObject().Add("east", m.x).Add("north", m.z).Add("color", color).Add("radius", KindRadius(m.kind)));
+                else plan.buoys.Add(BuoyJson(m, null, null));
             }
             // the maps' own boats: Island Sprint sails the arcade boat, Archipelago the realistic one (no tuning)
             plan.profile = physics ?? (setup.map.tuning != null ? "arcade" : "realistic");
             setup.waves = new WaveSettings();
             if (waveHeight.HasValue) setup.waves.height = waveHeight.Value;
             setup.boatCollisions = collisions;
+            setup.appearance = appearance;
             bool hasCourse = setup.map.course.Length > 0;
 
             // ---- boats
@@ -298,13 +304,21 @@ namespace SailSim.Protocol
         {
             var paraphrases = new List<object>();
             for (int k = 1; k <= CourseInstruction.Paraphrases; k++) paraphrases.Add(CourseInstruction.Text(map, k));
+            // what each course mark looks like (the words name them by it)
+            var marks = new JsonObject();
+            foreach (string id in CourseMarkIds(map))
+            {
+                MarkSpec m = map.FindMark(id);
+                if (m != null) marks.Add(id, BuoyJson(m, null, null));
+            }
             return new JsonObject()
                 .Add("text", CourseInstruction.Text(map, 0))
                 .Add("steps", new List<object>(CourseInstruction.Steps(map).ToArray()))
-                .Add("paraphrases", paraphrases);
+                .Add("paraphrases", paraphrases)
+                .Add("marks", marks);
         }
 
-        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "min_wind", "max_wind" };
+        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "nav_marks", "landmarks", "min_wind", "max_wind" };
 
         /// <summary>options.generator: what MapGenerator makes (its seed is read by the caller).</summary>
         static MapGenParams GeneratorParams(Dictionary<string, object> g)
@@ -336,6 +350,8 @@ namespace SailSim.Protocol
             p.looks = GenNumber(g, "looks", 0, 1, p.looks);
             p.hazards = GenNumber(g, "hazards", 0, 1, p.hazards);
             p.current = GenNumber(g, "current", 0, 2, p.current);
+            p.navMarks = GenNumber(g, "nav_marks", 0, 1, p.navMarks);
+            p.landmarks = GenNumber(g, "landmarks", 0, 1, p.landmarks);
             p.minWind = GenNumber(g, "min_wind", 2, 16, p.minWind);
             p.maxWind = GenNumber(g, "max_wind", 2, 16, p.maxWind);
             if (p.maxWind < p.minWind) throw new ProtocolError("bad_request", "options.generator: max_wind < min_wind");
@@ -389,31 +405,70 @@ namespace SailSim.Protocol
             return used;
         }
 
-        /// <summary>The scenario colour name a mark is drawn in.</summary>
-        static string KindColor(MarkKind k)
+        /// <summary>The colour name a mark is reported in: its paint (the first band of a banded buoy).</summary>
+        static string MarkColor(MarkSpec m)
         {
-            switch (k)
-            {
-                case MarkKind.PortHand: return "red";
-                case MarkKind.StarboardHand: return "green";
-                case MarkKind.IsolatedDanger: return "black";
-                case MarkKind.CourseMark: return "yellow";
-                case MarkKind.CommitteeBoat: return "white";
-                default: return "orange";   // gate marks, start pins
-            }
+            if (m.kind == MarkKind.CommitteeBoat) return "white";
+            BuoyLook l = BuoyLook.Of(m);
+            if (l == null || l.colors.Length == 0) return "orange";
+            // the classic danger mark has always been reported as black
+            return l.colors[0];
         }
 
-        /// <summary>Collision radius at the waterline (MarkBuilder's colliders).</summary>
-        static float KindRadius(MarkKind k)
+        static readonly string[] KindNames =
         {
-            switch (k)
+            "course_mark", "gate_mark", "start_pin", "committee_boat", "port_hand", "starboard_hand", "isolated_danger",
+            "cardinal_north", "cardinal_east", "cardinal_south", "cardinal_west", "safe_water", "special", "mooring",
+            "fishing_float", "channel_pole", "racing_mark",
+        };
+
+        /// <summary>The protocol name of a mark kind ("port_hand", "cardinal_north", ...).</summary>
+        public static string KindName(MarkKind k)
+        {
+            int i = (int)k;
+            return i >= 0 && i < KindNames.Length ? KindNames[i] : k.ToString().ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// One mark as loaded.buoys (and instruction.marks) report it: where it is, its colour and waterline radius as
+        /// before, and what it looks like: kind, shape, colors (paint, top to bottom, or the stripes), stripes, topmark,
+        /// number, flag, region (lateral marks: IALA A or B). color/kind override the mark's own (scenario buoys).
+        /// </summary>
+        public static JsonObject BuoyJson(MarkSpec m, object color, string kind)
+        {
+            var o = new JsonObject().Add("east", m.x).Add("north", m.z).Add("color", color ?? MarkColor(m)).Add("radius", BuoyLook.MarkRadius(m));
+            o.Add("kind", kind ?? KindName(m.kind));
+            BuoyLook l = BuoyLook.Of(m);
+            if (l == null) return o;   // the committee boat
+            var cols = new List<object>();
+            string words;
+            if (color is List<object>)
             {
-                case MarkKind.CourseMark: return 1.0f;
-                case MarkKind.GateMark: return 0.9f;
-                case MarkKind.StartPin: return 0.75f;
-                case MarkKind.CommitteeBoat: return 5.2f;   // a 3.2 x 10 m launch: half its diagonal
-                default: return 0.8f;                       // lateral and danger buoys
+                // a scenario buoy in its own [r, g, b]: no colour name for it
+                cols.Add(color);
+                words = (BuoyLook.Noun(l.shape) + (string.IsNullOrEmpty(l.number) ? "" : " number " + l.number));
             }
+            else if (color is string && m.look == null)
+            {
+                // a scenario buoy drawn in its colour (the classic can or cone, tinted)
+                l = l.Clone();
+                l.colors = new[] { (string)color };
+                cols.Add(color);
+                words = l.Words();
+            }
+            else
+            {
+                foreach (string c in l.colors) cols.Add(c);
+                words = l.Words();
+            }
+            o.Add("shape", BuoyLook.ShapeName(l.shape)).Add("colors", cols).Add("stripes", l.stripes)
+             .Add("topmark", BuoyLook.TopmarkName(l.topmark))
+             .Add("number", string.IsNullOrEmpty(l.number) ? null : l.number)
+             .Add("flag", l.flag)
+             .Add("height", Math.Round(l.Height, 2));
+            if (l.region != null && kind == null) o.Add("region", l.region);
+            o.Add("description", words);
+            return o;
         }
 
         /// <summary>A built-in course in the scenario format (scenarios/README.md, "Course").</summary>
@@ -484,7 +539,17 @@ namespace SailSim.Protocol
             public object color = "orange"; // as loaded.buoys reports it: a colour name or [r, g, b]
             public Color rgb = new Color(1f, 0.5f, 0f);
             public bool tint;              // drawn in rgb rather than the mark kind's own colour
-            public MarkKind Kind { get { return color as string == "green" ? MarkKind.StarboardHand : MarkKind.PortHand; } }
+            /// <summary>shape / topmark / number / colors / stripes given: the buoy is built to this look; else null
+            /// (a green cone, or a can in its colour, as always).</summary>
+            public BuoyLook look;
+            public MarkKind Kind
+            {
+                get
+                {
+                    if (look != null) return MarkKind.RacingMark;
+                    return color as string == "green" ? MarkKind.StarboardHand : MarkKind.PortHand;
+                }
+            }
         }
 
         // scripts/scenarios/scenario.py COLORS
@@ -617,7 +682,7 @@ namespace SailSim.Protocol
             var b = v as Dictionary<string, object>;
             if (b == null) throw Bad(where + ": expected {east, north, color}");
             foreach (string k in b.Keys)
-                if (k != "east" && k != "north" && k != "color") throw Bad(where + ": unknown key '" + k + "'");
+                if (Array.IndexOf(BuoyKeys, k) < 0) throw Bad(where + ": unknown key '" + k + "' (allowed: " + string.Join(", ", BuoyKeys) + ")");
             if (!b.ContainsKey("east") || !b.ContainsKey("north")) throw Bad(where + ": expected {east, north}");
             var spec = new BuoySpec
             {
@@ -625,24 +690,84 @@ namespace SailSim.Protocol
                 tint = true,
             };
             object col;
-            if (!b.TryGetValue("color", out col)) return spec;
-            var cs = col as string;
-            if (cs != null)
+            if (b.TryGetValue("color", out col))
             {
-                cs = cs.ToLowerInvariant();
-                if (Array.IndexOf(Colors, cs) < 0) throw Bad(where + ": unknown colour '" + cs + "'");
-                spec.color = cs;
-                spec.rgb = ColorRgb[cs];
-                spec.tint = cs != "red" && cs != "green";    // the red can and the green cone have those colours
-                return spec;
+                var cs = col as string;
+                if (cs != null)
+                {
+                    cs = cs.ToLowerInvariant();
+                    if (Array.IndexOf(Colors, cs) < 0) throw Bad(where + ": unknown colour '" + cs + "'");
+                    spec.color = cs;
+                    spec.rgb = ColorRgb[cs];
+                    spec.tint = cs != "red" && cs != "green";    // the red can and the green cone have those colours
+                }
+                else
+                {
+                    var cl = col as List<object>;
+                    if (cl == null || cl.Count != 3) throw Bad(where + ": color must be a name or [r, g, b]");
+                    var rgb = new float[3];
+                    for (int i = 0; i < 3; i++) rgb[i] = (float)Num(cl[i], where + " color", 0, 1);
+                    spec.color = cl;
+                    spec.rgb = new Color(rgb[0], rgb[1], rgb[2]);
+                }
             }
-            var cl = col as List<object>;
-            if (cl == null || cl.Count != 3) throw Bad(where + ": color must be a name or [r, g, b]");
-            var rgb = new float[3];
-            for (int i = 0; i < 3; i++) rgb[i] = (float)Num(cl[i], where + " color", 0, 1);
-            spec.color = cl;
-            spec.rgb = new Color(rgb[0], rgb[1], rgb[2]);
+            spec.look = BuoyLookOf(b, spec, where);
+            if (spec.look != null && spec.color is string) spec.tint = false;   // painted in its colours
             return spec;
+        }
+
+        static readonly string[] BuoyKeys = { "east", "north", "color", "shape", "topmark", "number", "colors", "stripes" };
+
+        /// <summary>The look a scenario buoy asks for (shape, topmark, number, colors, stripes), or null for none.</summary>
+        static BuoyLook BuoyLookOf(Dictionary<string, object> b, BuoySpec spec, string where)
+        {
+            if (!b.ContainsKey("shape") && !b.ContainsKey("topmark") && !b.ContainsKey("number") && !b.ContainsKey("colors") && !b.ContainsKey("stripes"))
+                return null;
+            string named = spec.color as string ?? "orange";
+            var l = new BuoyLook { shape = named == "green" ? BuoyShape.Cone : BuoyShape.Can, colors = new[] { named } };
+            object v;
+            if (b.TryGetValue("shape", out v))
+            {
+                BuoyShape s;
+                if (!(v is string) || !BuoyLook.TryParseShape((string)v, out s))
+                    throw Bad(where + ": shape must be one of " + string.Join(", ", BuoyLook.ShapeNames));
+                l.shape = s;
+            }
+            if (b.TryGetValue("topmark", out v))
+            {
+                BuoyTopmark t;
+                if (!(v is string) || !BuoyLook.TryParseTopmark((string)v, out t))
+                    throw Bad(where + ": topmark must be one of " + string.Join(", ", BuoyLook.TopmarkNames));
+                l.topmark = t;
+            }
+            if (b.TryGetValue("colors", out v))
+            {
+                var list = v as List<object>;
+                if (list == null || list.Count < 1 || list.Count > 4) throw Bad(where + ": colors must be a list of 1 to 4 colour names (top to bottom)");
+                var names = new string[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    string c = (list[i] as string ?? "").ToLowerInvariant();
+                    if (!BuoyLook.IsColour(c))
+                        throw Bad(where + ": colors: unknown colour '" + list[i] + "' (known: " + string.Join(", ", new List<string>(BuoyLook.Palette.Keys).ToArray()) + ")");
+                    names[i] = c;
+                }
+                l.colors = names;
+                if (!b.ContainsKey("color")) spec.color = names[0];
+            }
+            if (b.TryGetValue("stripes", out v))
+            {
+                if (!(v is bool)) throw Bad(where + ": stripes must be true or false");
+                l.stripes = (bool)v;
+            }
+            if (b.TryGetValue("number", out v) && v != null)
+            {
+                string n = v is string ? (string)v : Convert.ToString(v, CultureInfo.InvariantCulture);
+                if (n.Length < 1 || n.Length > 3) throw Bad(where + ": number must be 1 to 3 digits or letters");
+                foreach (char c in n) if (!BuoyBuilder.CanPaint(c)) throw Bad(where + ": number: cannot paint '" + c + "' (digits and letters A-Z)");
+                l.number = n.ToUpperInvariant();
+            }
+            return l;
         }
 
         /// <summary>The course for loaded: as sent, with only the marks the sequence uses (the others are not placed).</summary>
@@ -837,7 +962,7 @@ namespace SailSim.Protocol
             foreach (MarkSpec own in Scenarios.BuoyMarks(m))
                 if (!names.Contains(own.id)) marks.Add(own);
             foreach (BuoySpec b in buoys)
-                marks.Add(new MarkSpec(b.id, b.Kind, b.position.x, b.position.y, "Buoy"));
+                marks.Add(new MarkSpec(b.id, b.Kind, b.position.x, b.position.y, "Buoy") { look = b.look });
             if (course == null)
             {
                 m.marks = marks.ToArray();

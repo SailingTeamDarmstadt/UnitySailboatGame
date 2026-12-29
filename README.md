@@ -299,7 +299,8 @@ evaluating controllers on many different courses.
 - **Parameters** (`MapGenParams`): `size` (leg length scale, 0.4-2.5; 1 means legs of about
   130-420 m), `islands` and `hazards` (0-1 each; 1 is about Island Sprint's amount), `variety`
   and `looks` (0-1 each, see below), `current` (a river's current, 0-2 times the one drawn from the
-  seed), `arcade` (the boat), `minWind` / `maxWind` (m/s). A map's islands are all it has: with
+  seed), `navMarks` and `landmarks` (0-1 each, see below; negative or missing means the value of
+  `variety`), `arcade` (the boat), `minWind` / `maxWind` (m/s). A map's islands are all it has: with
   `islands` 0 there are none (the random layout of `"map": "random"` is not added).
 - **Variety.** With `variety` 0 (the default) the islands are rounded blobs of 12-110 m, kept well
   clear of the legs: the maps every seed has always given. Above 0 the islands round the course are
@@ -326,6 +327,46 @@ evaluating controllers on many different courses.
   and the map check agree (a stack in the camera image is land in the mask and stops the boat).
   Steep looks get finer meshes (a stack's cells are 0.35-1 m). Hand-made maps keep the classic look
   unless an `IslandSpec` asks for a kind.
+  Vegetated ground of the newer looks and of the land is shaded in meadow, scrub and dry patches (field
+  scale, about 90, 25 and 6 m) with tussocks near the camera (`SailSimTerrain.shader`). Bushes grow thick
+  along the top of the shore and in patches and hedge lines further in (land: up to 14000 within 400 m of
+  the water, `maxLandBushes`; islands of the newer looks: up to 260 each), reeds along low lake and river
+  banks (`maxLandReeds`, visual only), and the land's trees go to the tiles nearest the water first (up to
+  8000, `maxLandTrees`). Classic islands look as they always did.
+- **Buoys** (`navMarks`). Real world buoyage round the course, from a random stream of its own (the
+  course, islands and hazards are those of `navMarks` 0): lateral marks along both river banks
+  (numbered upstream, red even and green odd) and across narrows, in IALA region A or B (30 % B),
+  cardinal marks on the course side of rocks, isolated danger marks on lone rocks, safe water and
+  yellow special marks, mooring fields in sheltered water, strings of fishing floats, channel poles
+  along the shallows, and spare racing marks in a course mark's colour but another shape. The course
+  marks themselves get varied shapes (tetrahedron, cylinder, ball, the classic inflatable), colours
+  and sometimes numbers. A buoy's look is a `BuoyLook` (`MarkSpec.look`): shape (`can`, `cone`,
+  `sphere`, `pillar`, `spar`, `tetrahedron`, `cylinder`, `inflatable`, `mooring_ball`, `float`,
+  `pole`), paint in bands or vertical stripes, an IALA topmark, size, a flag, up to 3 painted digits
+  or letters, and weathering seeded by the mark and the appearance seed. Flags (on buoys, racing marks and the
+  committee boat) fly downwind in the local wind, flutter, and droop in a calm (`WindFlag`). Names always give the true
+  paint colours. Everything keeps clear of the legs, marks, start, hazards and landmarks; the course
+  is checked again afterwards. `CourseInstruction` names the course marks by their look ("the pink
+  tetrahedron", "the white cylinder number 1"); classic marks keep their old wording.
+- **Features** (`RaceMapDefinition.features`, `MapFeatures`, `MapGenerator.Features.cs`): the natural
+  places the generator made, recorded from its geometry (no random draws, so the maps are unchanged)
+  for instructions: lake, arm, bay, cove, inlet (a "fjord" on rocky land), headland, peninsula, coast,
+  river, river_bend, side_arm, narrows, channel, groyne_field, island, islet, rock, rocks, island_chain,
+  island_group, sandbar. Each has a unique `description` ("the wide bay south-west of the start", "the
+  second bend downstream of the start", "the eastern island of the chain of islands"), a short `name`,
+  a position, an outline and fields of its kind (a bay's mouth and opening direction, a headland's tip,
+  a river's centre line, flow and width, a bend's turn and inside bank, a side arm's entrances, the
+  width of narrows and what they lie between, ...). Only features within about 2.5 km of the course;
+  hand-made maps have none. Sent in `loaded.features`.
+- **Landmarks** (`landmarks`). Built things, from a stream of their own as well, suited to the
+  setting (`LandmarkSpec`, `RaceMapDefinition.landmarks`, built by `LandmarkBuilder` as one
+  procedural mesh each): lighthouses in six styles on headlands, islets and rocks, beacons on rocks,
+  piers, small marinas with moored boats, breakwaters with a light, fish farms (ring pens with a feed
+  barge, square pens on lakes, yellow special marks at the corners), boats on moorings (they swing
+  to the wind), houses, villages, churches, boathouses, beach huts, bridges over rivers (only 650 m
+  or more from the course), offshore wind turbines and ships at anchor far out. Solid parts in the
+  water have colliders, are land in `loaded.land` and are checked against the course like
+  the islands; buildings on land are scenery and keep the trees away.
 - **Checked.** Every map is tested on a 4 m grid over the island terrain (the same height function
   the game uses) and the solid hazards. Marks, lines and start slots must be in deep water, every
   mark needs room to be rounded, and every leg must be sailable without a long detour (A*). A map
@@ -348,8 +389,49 @@ a setting other than open water) or the config file:
 ```json
 "map": "generated", "mapSeed": 7,
 "generator": { "setting": "open", "template": "any", "size": 1, "islands": 0.5, "variety": 0, "looks": 0,
-               "hazards": 0.5, "current": 1, "arcade": true, "minWind": 5, "maxWind": 9 }
+               "hazards": 0.5, "current": 1, "navMarks": -1, "landmarks": -1, "arcade": true, "minWind": 5, "maxWind": 9 },
+"appearance": { "seed": 3 }
 ```
+
+## Appearance
+
+Light, sky, weather and water colour, apart from the map: `AppearanceSpec`
+(`Assets/Scripts/Environment/Appearance.cs`), drawn from a seed of its own, so one map can be shown
+under many looks. Without one (the default, and always in the browser build) the game looks as it
+always did. Set it with `-sailsim-appearance-seed N`, the config's `"appearance"` block or the
+protocol's `options.appearance`. Every key but `seed` is drawn from the seed when missing and wins
+over the draw when given:
+
+| key | range | |
+|---|---|---|
+| `seed` | int >= 0 | the draw |
+| `time_of_day` | 5-20 h | the sun from a simple sun model (latitude and season from the seed) |
+| `sun_elevation`, `sun_azimuth` | 1-75 deg, 0-360 deg | the sun outright (azimuth: compass, 0 north) |
+| `cloud_cover` | 0-1 | clear to overcast |
+| `visibility` | 150-2500 m | fog end (replaces the map's own fog) |
+| `haze` | 0-1 | |
+| `rain` | 0-1 | rain streaks near the camera; above 0.35 the light is overcast |
+| `water_color` | name or [r, g, b] | `blue`, `teal`, `green`, `brown`, `dark` |
+| `turbidity` | 0-1 | 0 = sand seen 4 m down, 1 = murky |
+| `exposure` | 0.6-1.4 | |
+
+The draw: clear 30 %, fair 22 %, broken cloud 14 %, overcast 12 %, hazy 9 %, fog 6 %, rain 7 %;
+half the days within 3 h of sunrise or sunset (low sun ahead and behind, glare, backlight); water
+by the map's setting (rivers brown, green or dark and murky, lakes green, dark, teal or brown,
+coasts teal, blue or green and clear, the open sea blue, teal or dark), greyer on grey days. Sun
+colour and strength, shadows, ambient light, a sky with clouds (`SailSimSky.shader`), reflections
+and the fog of the water, terrain and every other material follow it. Buoy and landmark paint is
+never changed, only lit. Rain is a mesh moved with sim time, so frames stay deterministic.
+
+**Water** (`SailSimWater.shader`, `WaterEffects.cs`). Every camera (protocol renders, split screen,
+`VideoRecorder` included) gets a low resolution mirrored view drawn into the water just before it:
+shores, islands, landmarks, buoys and boats are reflected, warped by the waves and the wind ripples,
+strongest on calm water and not rendered above 1.2 m waves (`-sailsim-reflections off|low|medium|high`,
+medium by default, low in the browser; 0.5-2 ms a frame). The nearest boat to the camera pushes full
+bow waves into the water, the next three simpler ones. Foam: the shore band widens with the waves and
+surf lines run in once they pass about 0.25 m; rings of wash at the waterline of buoys, rocks, piles
+and pens (up to 32 within 350 m). The ripples follow the wind field the boats feel (patches, gust
+fronts drifting downwind); glassy below about 2 m/s, whitecaps from about 6.5 m/s, streaks above 11.
 
 **Land** (`LandSpec`, `Assets/Scripts/Terrain/LandSpec.cs`): land everywhere, with the water carved
 out of it by lake basins (island-like outlines), channels (a polyline with a half width per point:
@@ -396,6 +478,26 @@ game's camera. The others are mounted on the boat (`BoatCameras`) and heel and p
 `onboard` is at the helmsman's eye (the mainsail fills much of the view), `bow` at the stem head,
 ahead of the forestay, and `masthead` at the top of the mast, looking forward and down (the bow
 at the bottom of the image). The protocol's `render` offers all four, and `chart`.
+
+**Ground truth** (`GroundTruth.cs`, `SailSimGT*.shader`), for any of these cameras, from the same pose
+and frame as the image, unaffected by fog and rain. The protocol's `render` takes an optional `layers`
+list (`rgb`, the default and the old reply, `segmentation`, `instance`, `depth`, `boxes`; `hello`
+lists them as `render_layers`):
+
+- `segmentation`: 8 bit PNG of class ids: 0 sky, 1 water, 2 land (trees, bushes and reeds too),
+  3 own_boat, 4 other_boat, 5 mark, 6 landmark, 7 hazard, 8 other, 9 overlay; `classes` names them.
+- `instance`: 16 bit PNG, 0 = none, one value per mark, landmark, boat and hazard.
+- `depth`: 16 bit PNG, distance from the camera along the view ray in steps of `unit` (0.1 m), 0 = sky.
+- `objects` (with `instance` or `boxes`): per object `instance, class, id` (the protocol's mark,
+  landmark and boat ids), `kind, description, visible, pixels, bbox [x0, y0, x1, y1]` (inclusive
+  pixels from the top left), `truncated, distance, anchor [u, v]` (projected even when hidden),
+  `in_view, size_px` (projected size: under a pixel means too small rather than hidden) and `clarity`
+  (how much the fog lets through, 1 clear, 0 lost in it). Marks, landmarks and boats are always listed.
+
+About 17 ms more than `rgb` alone at 640 x 360 (mostly PNG encoding); `boxes` alone about 3 ms more.
+`-video-gt` makes `VideoRecorder` write the layers of every frame next to the video
+(`Logs/Video/<map>-<camera>-gt/NNNNNN_seg.png`, `_inst.png`, `_depth.png`, `NNNNNN.json` with the
+camera pose and the objects, and `classes.json`).
 
 `MapGenerator.Version` goes up whenever the same seed and parameters start giving a different map.
 Record it with the seed and parameters of every training episode.
@@ -472,7 +574,19 @@ What it serves:
   maps"). By default it uses the `load`'s seed, so a new `load` with another seed gives another map,
   and a `reset` changes only the weather. `options.generator` sets `seed` (a fixed map for any
   weather seed), `setting` (`open`, `lake`, `river`, `coast` or `any`), `template`, `size`, `islands`, `variety`,
-  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `min_wind` and `max_wind`. Each
+  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `nav_marks`, `landmarks`, `min_wind` and `max_wind`.
+  `options.appearance` sets the look (see "Appearance"); `loaded.appearance` then says what was drawn
+  (`seed`, `weather`, `time_of_day`, `sun_elevation`, `sun_azimuth`, `cloud_cover`, `visibility`,
+  `haze`, `rain`, `water_color`, `water_rgb`, `turbidity`, `exposure`). `loaded.buoys` entries add
+  `kind` (`port_hand`, `starboard_hand`, `cardinal_north` ... `cardinal_west`, `isolated_danger`,
+  `safe_water`, `special`, `mooring`, `fishing_float`, `channel_pole`, `racing_mark`, the course kinds;
+  `buoy` for a scenario's), `shape`, `colors` (top to bottom), `stripes`, `topmark`, `number`, `flag`,
+  `height`, `region` (lateral marks) and `description` ("red can number 4"); `color` is the first
+  paint colour. `loaded.instruction.marks` describes each course mark the same way. `loaded.landmarks`
+  lists `{id, kind, description, east, north, heading, radius, height, footprint}` (footprint: the
+  polygons of its solid parts in the water). Inline scenario buoys take optional `shape`, `topmark`,
+  `number`, `colors` (1-4 of red, green, yellow, orange, pink, white, black, blue, grey, brown) and
+  `stripes`. Each
   boat's state also carries `current` (`{east, north}`, m/s: the surface current at the boat, of a river or a
   whirlpool; a field the spec's clients ignore until they know it). The wind
   direction is the map's own. `loaded` returns its course, buoys, hazards and land mask as for

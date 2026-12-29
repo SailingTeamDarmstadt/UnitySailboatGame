@@ -15,7 +15,11 @@ namespace SailSim
     /// </summary>
     public class BoatWake : MonoBehaviour
     {
-        /// <summary>Publish this boat's bow-wave ridges to the water shader (one boat at a time can).</summary>
+        /// <summary>
+        /// Kept for older callers; no longer limits anything. Every boat's bow-wave ridges can show in the water: per
+        /// camera the nearest boat gets 32 points an arm (_SailSimWake), the next three 12 (_SailSimWake2), see
+        /// <see cref="PushNearest"/>.
+        /// </summary>
         public bool writeWaterRidge = true;
         /// <summary>Velocity used when there is no Sailboat on this object (e.g. kinematic NPC boats).</summary>
         public Vector3 externalVelocity;
@@ -103,6 +107,18 @@ namespace SailSim
         readonly int[] ridgeCount = new int[RidgeArms];
         Vector4 ridgeBounds;
 
+        static readonly List<BoatWake> s_all = new List<BoatWake>();
+        static readonly List<BoatWake> s_near = new List<BoatWake>();
+        public const int ExtraSlots = 3;
+        public const int ExtraPointsPerArm = 12;
+        static readonly Vector4[] s_extra = new Vector4[ExtraSlots * RidgeArms * ExtraPointsPerArm];
+        static readonly Vector4[] s_extraInfo = new Vector4[ExtraSlots];
+        static readonly Vector4[] s_extraBounds = new Vector4[ExtraSlots];
+        static readonly int[] s_cnt = new int[RidgeArms];
+        static readonly int IdWake2 = Shader.PropertyToID("_SailSimWake2");
+        static readonly int IdWakeInfo2 = Shader.PropertyToID("_SailSimWakeInfo2");
+        static readonly int IdWakeBounds2 = Shader.PropertyToID("_SailSimWakeBounds2");
+
         void Awake()
         {
             boat = GetComponent<Sailboat>();
@@ -133,7 +149,7 @@ namespace SailSim
                 name = name, emitLocal = emit, lifetime = life, startHalfWidth = w0, spread = spread,
                 intensity = intensity, edgePower = edgePower, side = side,
                 mesh = new Mesh { name = name },
-                go = new GameObject(name),
+                go = new GameObject(name) { layer = WaterEffects.WaterLayer },
                 mpb = new MaterialPropertyBlock(),
             };
             t.mesh.MarkDynamic();
@@ -160,12 +176,14 @@ namespace SailSim
 
         void OnDisable()
         {
+            s_all.Remove(this);
             DisableRidges();
             foreach (var t in trails) if (t.go != null) t.go.SetActive(false);
         }
 
         void OnEnable()
         {
+            if (!s_all.Contains(this)) s_all.Add(this);
             foreach (var t in trails) if (t.go != null) t.go.SetActive(true);
             haveLast = false;
         }
@@ -178,8 +196,53 @@ namespace SailSim
 
         void DisableRidges()
         {
-            if (!writeWaterRidge) return;
-            Shader.SetGlobalVector(IdWakeInfo, Vector4.zero);
+            ridgeCount[0] = ridgeCount[1] = 0;
+            ridgeBounds = Vector4.zero;
+        }
+
+        bool HasRidge { get { return ridgeCount[0] >= 2 || ridgeCount[1] >= 2; } }
+
+        /// <summary>
+        /// The ridges of the boats nearest a camera into the water shader's globals: the nearest with all its points,
+        /// the next three downsampled to 12 points an arm. Called per camera before it draws the water.
+        /// </summary>
+        public static void PushNearest(Vector3 cam)
+        {
+            s_near.Clear();
+            foreach (BoatWake w in s_all) if (w != null && w.isActiveAndEnabled && w.HasRidge) s_near.Add(w);
+            Vector2 c = new Vector2(cam.x, cam.z);
+            if (s_near.Count > 1)
+                s_near.Sort((a, b) => (new Vector2(a.ridgeBounds.x, a.ridgeBounds.y) - c).sqrMagnitude
+                    .CompareTo((new Vector2(b.ridgeBounds.x, b.ridgeBounds.y) - c).sqrMagnitude));
+            if (s_near.Count == 0) Shader.SetGlobalVector(IdWakeInfo, Vector4.zero);
+            else
+            {
+                BoatWake w = s_near[0];
+                Shader.SetGlobalVectorArray(IdWake, w.ridge);
+                Shader.SetGlobalVector(IdWakeInfo, new Vector4(w.ridgeCount[0], w.ridgeCount[1], 1f, 0f));
+                Shader.SetGlobalVector(IdWakeBounds, w.ridgeBounds);
+            }
+            for (int s = 0; s < ExtraSlots; s++)
+            {
+                BoatWake w = s + 1 < s_near.Count ? s_near[s + 1] : null;
+                if (w == null) { s_extraInfo[s] = Vector4.zero; s_extraBounds[s] = Vector4.zero; continue; }
+                for (int arm = 0; arm < RidgeArms; arm++)
+                {
+                    int n = w.ridgeCount[arm];
+                    int m = n < 2 ? 0 : Mathf.Min(n, ExtraPointsPerArm);
+                    s_cnt[arm] = m;
+                    for (int j = 0; j < m; j++)
+                    {
+                        int i = Mathf.RoundToInt(j * (n - 1) / (float)(m - 1));
+                        s_extra[(s * RidgeArms + arm) * ExtraPointsPerArm + j] = w.ridge[arm * RidgePointsPerArm + i];
+                    }
+                }
+                s_extraInfo[s] = new Vector4(s_cnt[0], s_cnt[1], 1f, 0f);
+                s_extraBounds[s] = w.ridgeBounds;
+            }
+            Shader.SetGlobalVectorArray(IdWake2, s_extra);
+            Shader.SetGlobalVectorArray(IdWakeInfo2, s_extraInfo);
+            Shader.SetGlobalVectorArray(IdWakeBounds2, s_extraBounds);
         }
 
         void LateUpdate()
@@ -290,7 +353,6 @@ namespace SailSim
             if (total == 0)
             {
                 ridgeBounds = Vector4.zero;
-                if (writeWaterRidge) Shader.SetGlobalVector(IdWakeInfo, Vector4.zero);
                 return;
             }
 
@@ -305,11 +367,7 @@ namespace SailSim
                 }
             float maxW = ridgeHalfWidth + ridgeSpread * Mathf.Sqrt(bowLifetime);
             ridgeBounds = new Vector4(cx, cz, Mathf.Sqrt(r2) + 3f * maxW, 0f);
-
-            if (!writeWaterRidge) return;
-            Shader.SetGlobalVectorArray(IdWake, ridge);
-            Shader.SetGlobalVector(IdWakeInfo, new Vector4(ridgeCount[0], ridgeCount[1], 1f, 0f));
-            Shader.SetGlobalVector(IdWakeBounds, ridgeBounds);
+            // the water grids pick the nearest boats per camera (PushNearest, WaterEffects)
         }
 
         /// <summary>Height of the bow-wave ridges at a world position (same function as the water shader).</summary>

@@ -31,6 +31,7 @@ Shader "SailSim/Terrain"
             #pragma target 3.5
             #include "UnityCG.cginc"
             #include "UnityLightingCommon.cginc"
+            #include "SailSimSky.cginc"
 
             fixed4 _HorizonColor;
             float _FogStart;
@@ -38,6 +39,7 @@ Shader "SailSim/Terrain"
             float4 _SailSimWaveA[8];
             float4 _SailSimWaveB[8];
             float _SailSimTime;
+            float _SailSimLightFloor;    // appearance: scales the minimum light and the wash foam (0 = unset = 1)
 
             struct appdata
             {
@@ -133,7 +135,34 @@ Shader "SailSim/Terrain"
                 else
                 {
                     float g = 0.6 * vnoise(wp * 2.3) + 0.4 * vnoise(wp * 7.1);
-                    base *= 1.0 + (g - 0.5) * 0.14;
+                    // vegetated ground (green over red and blue): meadow, scrub and dry patches at field scale, tussocks
+                    // close by, so a green shore is not one flat tone
+                    float veg = saturate((base.g - max(base.r, base.b)) * 9.0);
+                    if (veg > 0.01)
+                    {
+                        float dist = length(_WorldSpaceCameraPos - wp);
+                        float m1 = vnoise(float3(wp.x * 0.011, 1.3, wp.z * 0.011));     // fields, ~90 m
+                        float m2 = vnoise(float3(wp.x * 0.043, 7.7, wp.z * 0.043));     // patches, ~25 m
+                        float m3 = vnoise(float3(wp.x * 0.17, 4.1, wp.z * 0.17));       // clumps, ~6 m
+                        float lum = dot(base, float3(0.33, 0.34, 0.33));
+                        float3 dryC = float3(1.55, 1.25, 0.55) * lum;                   // straw, yellowed grass
+                        float3 scrubC = base * float3(0.5, 0.64, 0.54);                // darker, bluer scrub and heath
+                        float3 lushC = base * float3(0.85, 1.12, 0.72);
+                        float dryK = smoothstep(0.42, 0.68, 0.65 * m1 + 0.35 * m2) * 0.8;
+                        float scrubK = smoothstep(0.5, 0.7, 0.55 * m3 + 0.45 * m2) * 0.85 * (1.0 - 0.6 * dryK);
+                        float lushK = smoothstep(0.45, 0.7, 1.0 - (0.6 * m1 + 0.4 * m3)) * 0.7;
+                        float3 v3 = lerp(base, lushC, lushK * veg);
+                        v3 = lerp(v3, dryC, dryK * veg);
+                        v3 = lerp(v3, scrubC, scrubK * veg);
+                        base = v3 * (1.0 + veg * (m2 - 0.5) * 0.5);            // light and dark patches
+                        // tussocks and grain near the camera only (they would shimmer far off)
+                        float near = saturate(1.0 - dist / 140.0);
+                        float tus = 0.55 * vnoise(wp * 1.4 + 2.7) + 0.45 * vnoise(wp * 4.3 + 8.1);
+                        base *= 1.0 + veg * near * (tus - 0.5) * 0.32;
+                        float3 gn = float3(vnoise(wp * 1.9 + 1.1), 0.5, vnoise(wp * 1.9 + 5.3)) - 0.5;
+                        N = normalize(N + veg * near * 0.45 * gn);
+                    }
+                    base *= 1.0 + (g - 0.5) * 0.14 * (1.0 - 0.5 * veg);
                 }
 
                 float foam = 0.0;
@@ -169,9 +198,10 @@ Shader "SailSim/Terrain"
                 float3 ambient = ShadeSH9(float4(N, 1.0));
                 float3 sky = ShadeSH9(float4(0.0, 1.0, 0.0, 1.0));
                 float3 light = 1.1 * ambient + _LightColor0.rgb * wrap * 0.9 + sky * 0.3 * (1.0 - saturate(ndl));
-                light = max(light, float3(0.42, 0.44, 0.48));
+                float lf = _SailSimLightFloor > 0.0 ? _SailSimLightFloor : 1.0;
+                light = max(light, float3(0.42, 0.44, 0.48) * lf);
                 float3 col = base * light;
-                return lerp(col, float3(0.9, 0.93, 0.95) * max(light, 0.75), foam);
+                return lerp(col, float3(0.9, 0.93, 0.95) * max(light, 0.75 * lf), foam);
             }
 
             fixed4 frag (v2f i) : SV_Target
@@ -184,7 +214,7 @@ Shader "SailSim/Terrain"
                     float ndl = saturate(dot(N, L));
                     float3 ambient = ShadeSH9(float4(N, 1.0));
                     float3 light = ambient + _LightColor0.rgb * ndl;
-                    light = max(light, float3(0.2, 0.2, 0.2));
+                    light = max(light, float3(0.2, 0.2, 0.2) * (_SailSimLightFloor > 0.0 ? _SailSimLightFloor : 1.0));
 
                     col = i.col.rgb * light;
                 }
@@ -192,7 +222,7 @@ Shader "SailSim/Terrain"
 
                 float dist = length(_WorldSpaceCameraPos - i.worldPos);
                 float fog = smoothstep(_FogStart, _FogEnd, dist);
-                col = lerp(col, _HorizonColor.rgb, fog);
+                col = lerp(col, SailSimFogColor((i.worldPos - _WorldSpaceCameraPos) / max(dist, 1e-4), _HorizonColor.rgb), fog);
 
                 return fixed4(col, 1.0);
             }

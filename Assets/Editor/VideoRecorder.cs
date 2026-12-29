@@ -18,12 +18,17 @@ namespace SailSim.EditorTools
     ///
     ///   Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.VideoRecorder.Run \
     ///     -sailsim-map generated -sailsim-map-seed 3 [-video-camera chase,bow,masthead] [-video-speed 4] \
-    ///     [-video-fps 30] [-video-size 1280x720] [-video-limit 600] [-video-keep-frames] -logFile video.log
+    ///     [-video-fps 30] [-video-size 1280x720] [-video-limit 600] [-video-keep-frames] [-video-gt] -logFile video.log
     ///
     /// Cameras: "chase" is the game's own chase camera; "onboard", "bow" and "masthead" are mounted on the
     /// boat (<see cref="BoatCameras"/>); "all" records every one. Several cameras film the same run, one
     /// video each: Logs/Video/&lt;map&gt;-&lt;camera&gt;.mp4 ("VIDEO ..." lines in the log). Without -sailsim-map
     /// it records the default map (Island Sprint).
+    ///
+    /// -video-gt also writes the ground truth of every frame (<see cref="GroundTruth"/>) to Logs/Video/&lt;map&gt;-&lt;camera&gt;-gt/:
+    /// NNNNNN_seg.png (8-bit class ids), NNNNNN_inst.png (16-bit instances), NNNNNN_depth.png (16-bit, 0.1 m along the view
+    /// ray, 0 = sky) and NNNNNN.json (time, camera pose, the objects with their boxes); classes.json names the class ids.
+    /// Frame NNNNNN is frame NNNNNN of the video.
     /// </summary>
     [InitializeOnLoad]
     public static class VideoRecorder
@@ -34,7 +39,8 @@ namespace SailSim.EditorTools
 
         static bool started;
         static string[] cameras;
-        static string[] framesDirs, outPaths;
+        static string[] framesDirs, outPaths, gtDirs;
+        static bool gt;
         static float speed, fps, frameDt, limit, finishedAt = -1f;
         static int width, height, frames;
         static Camera mountedCam;
@@ -80,6 +86,7 @@ namespace SailSim.EditorTools
                 byte[] jpg = img.EncodeToJPG(92);
                 for (int f = first; f <= target; f++)
                     File.WriteAllBytes(Path.Combine(framesDirs[c], f.ToString("000000") + ".jpg"), jpg);
+                if (gt) WriteGroundTruth(boot, c, first, target, t);
             }
             frames = target + 1;
 
@@ -114,6 +121,9 @@ namespace SailSim.EditorTools
             frameDt = speed / fps;
 
             Directory.CreateDirectory(OutDir);
+            gt = HasArg("-video-gt");
+            if (gt && !GroundTruth.Available) { Debug.Log("VIDEO -video-gt: the ground truth shaders cannot run here"); return false; }
+            gtDirs = new string[cameras.Length];
             framesDirs = new string[cameras.Length];
             outPaths = new string[cameras.Length];
             for (int c = 0; c < cameras.Length; c++)
@@ -123,6 +133,15 @@ namespace SailSim.EditorTools
                 if (Directory.Exists(framesDirs[c])) Directory.Delete(framesDirs[c], true);
                 Directory.CreateDirectory(framesDirs[c]);
                 outPaths[c] = Path.Combine(OutDir, tag + ".mp4");
+                if (gt)
+                {
+                    gtDirs[c] = Path.Combine(OutDir, tag + "-gt");
+                    if (Directory.Exists(gtDirs[c])) Directory.Delete(gtDirs[c], true);
+                    Directory.CreateDirectory(gtDirs[c]);
+                    var sbc = new System.Text.StringBuilder();
+                    SailSim.Protocol.Json.Write(sbc, GroundTruth.ClassLegend());
+                    File.WriteAllText(Path.Combine(gtDirs[c], "classes.json"), sbc.ToString());
+                }
             }
 
             // the course in words next to the videos: canonical text, steps, paraphrases
@@ -155,6 +174,39 @@ namespace SailSim.EditorTools
             return true;
         }
 
+        static Camera lastCam;
+
+        /// <summary>The ground truth of the camera just captured (same pose, same moment), for frames first..last.</summary>
+        static void WriteGroundTruth(GameBootstrap boot, int c, int first, int last, float t)
+        {
+            GroundTruth.Frame f = GroundTruth.Render(lastCam, width, height, boot.Boat, null);
+            if (f == null) return;
+            byte[] seg = GroundTruth.ClassPng(f), inst = GroundTruth.InstancePng(f), depth = GroundTruth.DistancePng(f, 0.1f);
+            Transform ct = lastCam.transform;
+            var meta = new System.Collections.Generic.Dictionary<string, object>
+            {
+                { "time", Math.Round(t, 3) },
+                { "camera", cameras[c] },
+                { "width", width }, { "height", height },
+                { "fov", Math.Round(lastCam.fieldOfView, 3) },
+                { "position", new System.Collections.Generic.List<object> { Math.Round(ct.position.x, 3), Math.Round(ct.position.y, 3), Math.Round(ct.position.z, 3) } },
+                { "rotation", new System.Collections.Generic.List<object> { Math.Round(ct.rotation.x, 5), Math.Round(ct.rotation.y, 5), Math.Round(ct.rotation.z, 5), Math.Round(ct.rotation.w, 5) } },
+                { "depth_unit", 0.1 },
+                { "objects", GroundTruth.Objects(f) },
+            };
+            var sb = new System.Text.StringBuilder();
+            SailSim.Protocol.Json.Write(sb, meta);
+            string json = sb.ToString();
+            for (int k = first; k <= last; k++)
+            {
+                string n = Path.Combine(gtDirs[c], k.ToString("000000"));
+                File.WriteAllBytes(n + "_seg.png", seg);
+                File.WriteAllBytes(n + "_inst.png", inst);
+                File.WriteAllBytes(n + "_depth.png", depth);
+                File.WriteAllText(n + ".json", json);
+            }
+        }
+
         static Texture2D Capture(GameBootstrap boot, string camera)
         {
             Camera cam = Camera.main;
@@ -170,6 +222,7 @@ namespace SailSim.EditorTools
                 BoatCameras.Apply(mountedCam, camera, b.position, b.rotation);
                 cam = mountedCam;
             }
+            lastCam = cam;
             Texture2D img = boot.Env.CaptureFrame(width, height, cam);
             if (img == null) return null;
             frameTex.SetPixels32(img.GetPixels32());

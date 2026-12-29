@@ -109,9 +109,9 @@ namespace SailSim
                 }
                 case WaypointKind.Gate:
                     s = w.Pick(
-                        then + go + " and pass between the two " + Colour(e.a) + " gate buoys" + Landmark(map, e.point, w) + ".",
-                        then + "sail through the gate formed by two " + Colour(e.a) + " buoys, " + w.Where(leg) + ".",
-                        then + go + " to the gate and sail between its two " + Colour(e.a) + " buoys.");
+                        then + go + " and pass between the two " + GateWords(e, true) + Landmark(map, e.point, w) + ".",
+                        then + "sail through the gate formed by two " + GateWords(e, false) + ", " + w.Where(leg) + ".",
+                        then + go + " to the gate and sail between its two " + GateWords(e, false) + ".");
                     break;
                 default:   // finish
                     s = w.Pick(
@@ -148,8 +148,29 @@ namespace SailSim
             }
         }
 
+        /// <summary>"orange gate buoys" (the classic gate marks), else the pair as they look: "pink cylinders".</summary>
+        static string GateWords(Element e, bool gate)
+        {
+            if (e.a.look == null && (e.b == null || e.b.look == null)) return Colour(e.a) + (gate ? " gate buoys" : " buoys");
+            BuoyLook a = BuoyLook.Of(e.a), b = e.b != null ? BuoyLook.Of(e.b) : null;
+            if (b != null && a != null && b.Words() != a.Words()) return "buoys, " + Article(a.Words()) + " and " + Article(b.Words());
+            return a != null ? Plural(a.ColourWords() + " " + BuoyLook.Noun(a.shape)) : Colour(e.a) + " buoys";
+        }
+
+        static string Plural(string s)
+        {
+            if (s.EndsWith("s")) return s + "es";
+            return s + "s";
+        }
+
+        static string Article(string words)
+        {
+            return "the " + words;
+        }
+
         static string MarkLook(MarkSpec m)
         {
+            if (m.look != null && m.kind != MarkKind.CommitteeBoat) return "the " + m.look.Words();
             switch (m.kind)
             {
                 case MarkKind.CourseMark: return "the yellow buoy";

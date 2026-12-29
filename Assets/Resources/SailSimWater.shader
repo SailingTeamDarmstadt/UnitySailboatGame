@@ -27,6 +27,11 @@ Shader "SailSim/Water"
         _ReferenceStrength ("World-fixed foam flecks (0 = off)", Range(0, 1)) = 1
         _GridStrength ("World-fixed 10 m / 50 m grid lines (0 = off)", Range(0, 1)) = 0
         _DetailStrength ("Small ripples (0 = off)", Range(0, 2)) = 1
+        _WaterLight ("Light on foam, sand, flecks (appearance)", Color) = (1, 1, 1, 1)
+        _ShallowTint ("Shallow water over sand", Color) = (0.10, 0.55, 0.55, 1)
+        _SandColor ("Sand seen through the water", Color) = (0.80, 0.74, 0.56, 1)
+        _SssColor ("Light through the crests", Color) = (0.05, 0.42, 0.36, 1)
+        _ShallowDepth ("Depth the bottom shows through (m)", Float) = 4
     }
     SubShader
     {
@@ -42,6 +47,7 @@ Shader "SailSim/Water"
             #pragma fragment frag
             #pragma target 3.0
             #include "UnityCG.cginc"
+            #include "SailSimSky.cginc"
 
             float4 _SailSimWaveA[8];
             float4 _SailSimWaveB[8];
@@ -52,6 +58,23 @@ Shader "SailSim/Water"
             float4 _SailSimDipA[4];
             float4 _SailSimDipB[4];
             float _SailSimDipCount;
+            // the wakes of the next three boats nearest the camera (BoatWake.PushNearest): 3 x 2 arms x 12 points
+            float4 _SailSimWake2[72];
+            float4 _SailSimWakeInfo2[3];
+            float4 _SailSimWakeBounds2[3];
+            // planar reflection of the camera that is drawing (WaterEffects): rgb, a = something was drawn there
+            sampler2D _SailSimReflTex;
+            float _SailSimReflOn;
+            // foam round objects in the water: segments (x1, z1, x2, z2) and (radius, strength, 0, 0)
+            float4 _SailSimFoamSeg[32];
+            float4 _SailSimFoamInfo[32];
+            float _SailSimFoamCount;
+            // the wind field (EnvironmentManager.PushWindGlobals, same speed as GetWind)
+            float4 _SailSimWindA;        // towards x, towards z, mean speed, gust strength
+            float4 _SailSimWindB;        // gust period, front travel speed, gust phase 0, phase 1
+            float4 _SailSimWindC;        // gust phase 2
+            float4 _SailSimWindPatch[8]; // x, z, radius, factor
+            float _SailSimWindPatchCount;
 
             fixed4 _DeepColor;
             fixed4 _ShallowColor;
@@ -60,6 +83,11 @@ Shader "SailSim/Water"
             fixed4 _HorizonColor;
             float4 _SunDir;
             fixed4 _SunColor;
+            fixed4 _WaterLight;
+            fixed4 _ShallowTint;
+            fixed4 _SandColor;
+            fixed4 _SssColor;
+            float _ShallowDepth;
             float _FogStart;
             float _FogEnd;
             float _WaveHeight;
@@ -82,6 +110,7 @@ Shader "SailSim/Water"
                 float3 nrm : TEXCOORD1;
                 float2 restXZ : TEXCOORD2;   // undisplaced world position: fixed to the world, not to the waves
                 float jac : TEXCOORD3;       // 1 - sum Q k A sin: falls towards 0 where crests pinch (whitecaps)
+                float4 scr : TEXCOORD4;      // screen position, for the planar reflection
             };
 
             float hash21(float2 p)
@@ -130,7 +159,7 @@ Shader "SailSim/Water"
 
             // Slope (d/dx, d/dz) of small wind ripples: short deep-water waves round the main wave
             // direction, each faded out before it gets smaller than a few pixels.
-            float2 rippleSlope(float2 p, float footprint, float t)
+            float2 rippleSlope(float2 p, float footprint, float t, float patch)
             {
                 float2 d0 = _SailSimWaveA[0].xy;
                 d0 = dot(d0, d0) > 1e-4 ? normalize(d0) : float2(0.0, 1.0);
@@ -150,8 +179,6 @@ Shader "SailSim/Water"
                     float c = cos(kk * dot(d, p) - w * t + fk * 2.1);
                     g += d * (0.075 * c * fade);
                 }
-                // patchy: ripples come and go with the gusts on the water
-                float patch = lerp(0.45, 1.25, valueNoise(p / 14.0 + float2(t * 0.06, -t * 0.04)));
                 return g * patch;
             }
 
@@ -203,6 +230,95 @@ Shader "SailSim/Water"
             float wakeHeight(float2 p)
             {
                 return wakeArm(p, 0, (int)_SailSimWakeInfo.x) + wakeArm(p, 32, (int)_SailSimWakeInfo.y);
+            }
+
+            // the same for the other boats' arms (12 points each)
+            float wakeArm2(float2 p, int base, int count)
+            {
+                float bestD2 = 1e9;
+                float amp = 0.0;
+                float w = 1.0;
+                [loop]
+                for (int i = 0; i < 11; i++)
+                {
+                    if (i + 1 >= count) break;
+                    float4 a = _SailSimWake2[base + i];
+                    float4 b = _SailSimWake2[base + i + 1];
+                    float2 ab = b.xy - a.xy;
+                    float t = saturate(dot(p - a.xy, ab) / max(dot(ab, ab), 1e-4));
+                    float2 d = p - (a.xy + ab * t);
+                    float d2 = dot(d, d);
+                    if (d2 < bestD2)
+                    {
+                        bestD2 = d2;
+                        amp = lerp(a.z, b.z, t);
+                        w = lerp(a.w, b.w, t);
+                    }
+                }
+                float x2 = bestD2 / max(w * w, 1e-4);
+                return amp * exp(-x2) * (1.0 - 0.8 * x2);
+            }
+
+            float wakeHeight2(float2 p, int s)
+            {
+                return wakeArm2(p, s * 24, (int)_SailSimWakeInfo2[s].x) + wakeArm2(p, s * 24 + 12, (int)_SailSimWakeInfo2[s].y);
+            }
+
+            // wind speed at p (m/s): EnvironmentManager.GetWind's speed (patches, gust fronts travelling downwind)
+            float windSpeedAt(float2 p, float t)
+            {
+                float patchK = 1.0;
+                [loop]
+                for (int i = 0; i < 8; i++)
+                {
+                    if (i >= (int)_SailSimWindPatchCount) break;
+                    float4 P = _SailSimWindPatch[i];
+                    float d = length(p - P.xy) / max(P.z, 1.0);
+                    if (d >= 1.0) continue;
+                    float w = smoothstep(0.0, 1.0, saturate((1.0 - d) * 2.0));
+                    patchK *= lerp(1.0, P.w, w);
+                }
+                float speed = _SailSimWindA.z * patchK;
+                if (_SailSimWindA.w > 0.0)
+                {
+                    float2 tw = _SailSimWindA.xy;
+                    float along = p.x * tw.x + p.y * tw.y;
+                    float across = p.x * tw.y - p.y * tw.x;
+                    float tt = t - along / _SailSimWindB.y + across * 0.02;
+                    float per = _SailSimWindB.x;
+                    float n = 0.55 * sin(6.2831853 * tt / per + _SailSimWindB.z)
+                            + 0.30 * sin(6.2831853 * tt / (per * 0.43) + _SailSimWindB.w)
+                            + 0.15 * sin(6.2831853 * tt / (per * 0.19) + _SailSimWindC.x);
+                    speed = max(0.0, speed * (1.0 + _SailSimWindA.w * n));
+                }
+                return speed;
+            }
+
+            // foam and wash round the objects standing in the water (marks, rocks, piles, pens)
+            float objectFoam(float2 p, float t, float waveH, float footprint)
+            {
+                float f = 0.0;
+                [loop]
+                for (int k = 0; k < 32; k++)
+                {
+                    if (k >= (int)_SailSimFoamCount) break;
+                    float4 sg = _SailSimFoamSeg[k];
+                    float4 inf = _SailSimFoamInfo[k];
+                    float2 ab = sg.zw - sg.xy;
+                    float tt = saturate(dot(p - sg.xy, ab) / max(dot(ab, ab), 1e-4));
+                    float d = length(p - (sg.xy + ab * tt)) - inf.x;
+                    float band = ((0.35 + 1.1 * waveH) * inf.y + 0.15 * min(inf.x, 3.0));
+                    if (d > band * 3.0 || d < -0.4) continue;
+                    float n = valueNoise(p * 2.3 + float2(t * 0.7, -t * 0.5)) * 0.6 + valueNoise(p * 5.7 - float2(t * 0.9, t * 0.4)) * 0.4;
+                    float dd = max(d, 0.0);
+                    float ring = 1.0 - smoothstep(0.0, band, dd);
+                    float pulse = 0.5 + 0.5 * sin(dd * 7.0 - t * 2.3 + n * 4.0);
+                    float on = smoothstep(0.32, 0.68, n * 0.7 + pulse * 0.45) * saturate(0.4 + waveH * 1.2);
+                    float wash = (1.0 - smoothstep(band, band * 3.0, dd)) * smoothstep(0.5, 0.78, n) * saturate(waveH * 1.6) * 0.45;
+                    float contact = (1.0 - smoothstep(0.0, 0.1 + 0.3 * waveH, dd)) * (0.55 + 0.35 * n) * saturate(0.5 + waveH);
+                    f = max(f, max(max(ring * on, wash), contact));
+                }
+                return f * saturate(1.3 - footprint / 0.8);
             }
 
             // Funnel depth of one dip at p (<= 0), with its gradient.
@@ -331,6 +447,22 @@ Shader "SailSim/Water"
                     nx -= (hx - h) / e * ny;
                     nz -= (hz - h) / e * ny;
                 }
+                // the next three boats' ridges
+                [loop]
+                for (int ws = 0; ws < 3; ws++)
+                {
+                    if (_SailSimWakeInfo2[ws].z < 0.5) continue;
+                    float4 wb = _SailSimWakeBounds2[ws];
+                    float2 tw2 = wp.xz - wb.xy;
+                    if (dot(tw2, tw2) >= wb.z * wb.z) continue;
+                    const float e2 = 0.3;
+                    float h2 = wakeHeight2(wp.xz, ws);
+                    float hx2 = wakeHeight2(wp.xz + float2(e2, 0.0), ws);
+                    float hz2 = wakeHeight2(wp.xz + float2(0.0, e2), ws);
+                    wp.y += h2;
+                    nx -= (hx2 - h2) / e2 * ny;
+                    nz -= (hz2 - h2) / e2 * ny;
+                }
 
                 // Whirlpool funnels.
                 [loop]
@@ -347,6 +479,7 @@ Shader "SailSim/Water"
                 o.restXZ = p0.xz;
                 o.nrm = normalize(float3(nx, ny, nz));
                 o.pos = mul(UNITY_MATRIX_VP, float4(wp, 1.0));
+                o.scr = ComputeNonStereoScreenPos(o.pos);
                 return o;
             }
 
@@ -362,7 +495,13 @@ Shader "SailSim/Water"
 
                 // normal: the big waves plus small ripples; flattened far away to avoid aliasing sparkle
                 float flatten = smoothstep(150.0, 600.0, dist);
-                float2 slope = rippleSlope(i.worldPos.xz, footprint, t) * (_DetailStrength * (1.0 - flatten));
+                // the wind on the water: ripples follow the local wind (gust fronts, gust and calm patches), in cat's
+                // paws drifting downwind; under ~2 m/s the water goes glassy
+                float windS = windSpeedAt(i.worldPos.xz, t);
+                float2 drift = _SailSimWindA.xy * (t * 0.6 * max(2.0, _SailSimWindA.z));
+                float paw = valueNoise((i.worldPos.xz - drift) / 48.0) * 0.6 + valueNoise((i.worldPos.xz - drift * 1.3) / 17.0) * 0.4;
+                float rough = pow(saturate(windS / 6.5), 0.8) * lerp(0.5, 1.4, paw);
+                float2 slope = rippleSlope(i.worldPos.xz, footprint, t, rough) * (_DetailStrength * (1.0 - flatten));
                 float3 N = normalize(normalize(i.nrm) + float3(-slope.x, 0.0, -slope.y));
                 N = normalize(lerp(N, float3(0.0, 1.0, 0.0), flatten * 0.85));
 
@@ -377,6 +516,20 @@ Shader "SailSim/Water"
                 float3 sky = DecodeHDR(UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, R, 1.0), unity_SpecCube0_HDR);
                 float skyLum = dot(sky, float3(0.3, 0.59, 0.11));
                 sky = skyLum > 0.02 ? lerp(skyGrad, sky, 0.8) : skyGrad;
+                if (_SailSimSkyOn > 0.5) sky = SailSimSky(R, 3);
+                // rough patches look darker (they reflect more of the higher sky), glassy ones brighter
+                sky *= lerp(1.03, 0.9, saturate((rough - 0.35) * 1.1) * (1.0 - flatten));
+
+                // the shore, islands, boats and buoys mirrored: strongest on calm water, broken up by the waves
+                if (_SailSimReflOn > 0.5)
+                {
+                    float2 suv = i.scr.xy / i.scr.w;
+                    float wob = (0.035 + 0.05 * saturate(rough)) * (0.4 + saturate(_WaveHeight / 0.6));
+                    suv += float2(N.x, N.z) * wob / (1.0 + dist * 0.008);
+                    float4 rf = tex2D(_SailSimReflTex, suv);
+                    float keep = rf.a * lerp(0.95, 0.3, saturate(_WaveHeight / 1.2)) * lerp(1.0, 0.75, saturate(rough - 0.6));
+                    sky = lerp(sky, rf.rgb, keep);
+                }
 
                 // water body: deep blue, a little lighter where the sun reaches into it
                 float3 body = _DeepColor.rgb * (0.75 + 0.35 * ndl);
@@ -384,25 +537,25 @@ Shader "SailSim/Water"
 
                 // shallows: turquoise over sand, with caustics, fading out with depth
                 float depth = max(0.0, i.worldPos.y - seabedHeight(i.worldPos.xz));
-                float shallow = exp(-depth / 4.0);
+                float shallow = exp(-depth / _ShallowDepth);
                 if (shallow > 0.002)
                 {
-                    float3 sand = float3(0.80, 0.74, 0.56) * (0.7 + 0.3 * ndl);
-                    float3 seen = lerp(float3(0.10, 0.55, 0.55), sand, exp(-depth / 1.3));
-                    seen += caustics(i.worldPos.xz, t) * exp(-depth / 2.0) * 0.35 * saturate(1.0 - footprint / 0.5);
+                    float3 sand = _SandColor.rgb * _WaterLight.rgb * (0.7 + 0.3 * ndl);
+                    float3 seen = lerp(_ShallowTint.rgb, sand, exp(-depth / (1.3 * _ShallowDepth / 4.0)));
+                    seen += caustics(i.worldPos.xz, t) * exp(-depth / 2.0) * 0.35 * saturate(1.0 - footprint / 0.5) * _WaterLight.rgb;
                     body = lerp(body, seen, shallow);
                 }
 
                 // light through the wave crests when looking towards the sun
                 float crestK = saturate(i.worldPos.y / max(_WaveHeight, 0.05) * 0.6 + 0.3);
                 float sss = pow(saturate(dot(V, -normalize(sunDir + N * 0.5))), 4.0) * crestK;
-                body += float3(0.05, 0.42, 0.36) * sss * 0.55 * _SunColor.rgb;
+                body += _SssColor.rgb * sss * 0.55 * _SunColor.rgb;
                 body = lerp(body, _CrestColor.rgb, saturate((i.worldPos.y / max(_WaveHeight, 0.05) - 0.3) * 2.0) * 0.12);
 
                 if (_ReferenceStrength > 0.001)
-                    body = lerp(body, float3(0.78, 0.90, 0.92), flecksPattern(i.restXZ, footprint) * _ReferenceStrength * 0.3);
+                    body = lerp(body, float3(0.78, 0.90, 0.92) * _WaterLight.rgb, flecksPattern(i.restXZ, footprint) * _ReferenceStrength * 0.3);
                 if (_GridStrength > 0.001)
-                    body = lerp(body, float3(0.78, 0.90, 0.92), gridPattern(i.restXZ) * _GridStrength * 0.5);
+                    body = lerp(body, float3(0.78, 0.90, 0.92) * _WaterLight.rgb, gridPattern(i.restXZ) * _GridStrength * 0.5);
 
                 float foam = 0.0;
                 if (_SailSimDipCount > 0.5)
@@ -410,7 +563,7 @@ Shader "SailSim/Water"
                     float dark, band, wfoam;
                     whirlpoolShade(i.worldPos.xz, footprint, dark, band, wfoam);
                     body = lerp(body, float3(0.01, 0.045, 0.09), 0.8 * dark);
-                    body = lerp(body, float3(0.30, 0.62, 0.70), 0.22 * band);
+                    body = lerp(body, float3(0.30, 0.62, 0.70) * _WaterLight.rgb, 0.22 * band);
                     foam = max(foam, wfoam * 0.9);
                 }
 
@@ -419,9 +572,39 @@ Shader "SailSim/Water"
                          + valueNoise(i.restXZ * 2.1 - float2(t * 0.2, t * 0.1)) * 0.4;
                 float cap = saturate((0.88 - i.jac) / 0.4);
                 foam = max(foam, smoothstep(1.0 - cap, 1.15 - cap, fn) * cap);
-                float shore = 1.0 - smoothstep(0.0, 1.4, depth);
-                float lap = 0.5 + 0.5 * sin(depth * 5.0 - t * 1.7 + fn * 4.0);
+                // wind whitecaps: from about 6.5 m/s, more and bigger with the wind, on the crests, coming and going;
+                // streaks of foam along the wind in a gale
+                float wcap = smoothstep(6.5, 14.0, windS) * saturate(1.3 - footprint / 2.5);
+                if (wcap > 0.001)
+                {
+                    float2 q = i.restXZ;
+                    float cn = valueNoise(q * 0.42 + 3.1) * 0.6 + valueNoise(q * 1.3 + 7.3) * 0.28 + valueNoise(q * 3.9 + float2(t * 0.3, 0.0)) * 0.12;
+                    float life = 0.5 + 0.5 * sin(t * 0.7 + valueNoise(q * 0.09 + 11.0) * 25.0);
+                    float sumA = 0.0;
+                    for (int wi = 0; wi < 8; wi++) sumA += _SailSimWaveA[wi].w;
+                    float crest = smoothstep(-0.1, 0.45, i.worldPos.y / max(sumA, 0.03));
+                    float th = 0.68 - 0.2 * wcap;
+                    float c = smoothstep(th, th + 0.05, cn) * smoothstep(0.25, 0.6, life) * crest;
+                    c *= 0.7 + 0.3 * smoothstep(0.3, 0.7, valueNoise(q * 6.5 - float2(t * 0.5, t * 0.2)));
+                    float2 tw = _SailSimWindA.xy;
+                    float al = dot(q, tw), ac = q.x * tw.y - q.y * tw.x;
+                    float st = valueNoise(float2(al * 0.045, ac * 0.8)) * 0.7 + valueNoise(float2(al * 0.13, ac * 2.3)) * 0.3;
+                    float streak = smoothstep(11.0, 17.0, windS) * smoothstep(0.62, 0.8, st) * 0.55;
+                    foam = max(foam, max(c, streak) * saturate(wcap * 1.6));
+                }
+                // shore: the lapping band widens with the waves, and broken surf lines run in further out
+                float shoreW = 0.9 + min(2.0, 1.8 * _WaveHeight);
+                float shore = 1.0 - smoothstep(0.0, shoreW, depth);
+                float lap = 0.5 + 0.5 * sin(depth * 5.0 / shoreW * 1.4 - t * 1.7 + fn * 4.0);
                 foam = max(foam, shore * smoothstep(0.45, 0.75, lap * 0.7 + fn * 0.5 + shore * 0.3));
+                float surfK = saturate((_WaveHeight - 0.25) * 1.5) * (1.0 - smoothstep(shoreW * 1.5, shoreW * 3.5, depth)) * step(shoreW * 0.7, depth);
+                if (surfK > 0.001)
+                {
+                    float lines = 0.5 + 0.5 * sin(depth * 2.4 / shoreW - t * 1.25 + fn * 3.0);
+                    foam = max(foam, surfK * smoothstep(0.8, 0.96, lines * 0.75 + fn * 0.4) * 0.8);
+                }
+                // round the objects in the water
+                if (_SailSimFoamCount > 0.5) foam = max(foam, objectFoam(i.worldPos.xz, t, _WaveHeight, footprint));
 
                 float3 col = lerp(body, sky, fres * (1.0 - foam));
 
@@ -431,11 +614,11 @@ Shader "SailSim/Water"
                 float spec = pow(NdotH, _Shininess) * 3.0 + pow(NdotH, 48.0) * 0.06;
                 col += _SunColor.rgb * spec * fres * 25.0 * (1.0 - foam);
 
-                float3 foamCol = float3(0.92, 0.96, 0.98) * (0.7 + 0.3 * ndl);
+                float3 foamCol = float3(0.92, 0.96, 0.98) * _WaterLight.rgb * (0.7 + 0.3 * ndl);
                 col = lerp(col, foamCol, foam);
 
                 float fog = smoothstep(_FogStart, _FogEnd, dist);
-                col = lerp(col, _HorizonColor.rgb, fog);
+                col = lerp(col, SailSimFogColor(-V, _HorizonColor.rgb), fog);
                 return fixed4(col, 1.0);
             }
             ENDCG

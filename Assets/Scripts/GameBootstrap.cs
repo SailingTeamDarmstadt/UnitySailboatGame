@@ -84,6 +84,8 @@ namespace SailSim
         public WaveSettings waves = new WaveSettings();
         public float roundingRadius = 250f;
         public bool boatCollisions = true;
+        /// <summary>Light, sky, weather and water colour; null = the default look.</summary>
+        public AppearanceSpec appearance;
         public readonly List<SessionBoat> boats = new List<SessionBoat>();
     }
 
@@ -102,6 +104,10 @@ namespace SailSim
         public const string BotArg = "-sailsim-bot";
         public const string MapSeedArg = "-sailsim-map-seed";
         public const string MapSettingArg = "-sailsim-map-setting";
+        public const string AppearanceSeedArg = "-sailsim-appearance-seed";
+
+        /// <summary>The look of the game's world (config "appearance" or -sailsim-appearance-seed); null = the default look.</summary>
+        AppearanceSpec _appearance;
 
         // Per-player layers in split screen (water grid, rounding arrows); each camera hides the other player's.
         const int WaterLayerP1 = 29;
@@ -228,6 +234,10 @@ namespace SailSim
             if (s_mapSeedOverride.HasValue) mapSeed = s_mapSeedOverride.Value;
             if (s_modeOverride.HasValue) mode = s_modeOverride.Value;
             if (s_botOverride.HasValue) botDifficulty = s_botOverride.Value;
+            string lookArg = CommandLineValue(AppearanceSeedArg);
+            int lookSeed;
+            if (lookArg != null && int.TryParse(lookArg, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out lookSeed))
+                _appearance = AppearanceSpec.Parse(new Dictionary<string, object> { { "seed", (double)lookSeed } }, AppearanceSeedArg);
 
             if (map == MapKind.Sprint) RaceMap = RaceMaps.Sprint();
             else if (map == MapKind.Archipelago) RaceMap = RaceMaps.Archipelago();
@@ -248,11 +258,14 @@ namespace SailSim
                 Islands.authored = RaceMap.islands;
                 Islands.authoredOnly = true;
                 Islands.land = RaceMap.land;
+                Islands.treeClear = LandmarkBuilder.TreeClearings(RaceMap);
                 Islands.settings.seabedDepth = RaceMap.seabedDepth;
                 Islands.settings.maxHeight = RaceMap.maxIslandHeight;
                 startPosition = RaceMap.StartPosition(0);
                 startHeadingDeg = RaceMap.startHeadingDeg;
             }
+            EnsureSun();
+            Appearance.Apply(_appearance, RaceMap);
             islandsGo.SetActive(true);
 
             if (RaceMap == null && mode == GameMode.VsBot)
@@ -401,10 +414,12 @@ namespace SailSim
             Islands.authored = RaceMap.islands;
             Islands.authoredOnly = true;
             Islands.land = RaceMap.land;
+            Islands.treeClear = LandmarkBuilder.TreeClearings(RaceMap);
             Islands.settings.seabedDepth = RaceMap.seabedDepth;
             Islands.settings.maxHeight = RaceMap.maxIslandHeight;
-            islandsGo.SetActive(true);
             EnsureSun();
+            Appearance.Apply(s.appearance, RaceMap);
+            islandsGo.SetActive(true);
 
             Race = new GameObject("Race").AddComponent<RaceManager>();
             Race.roundingRadius = s.roundingRadius;
@@ -910,6 +925,8 @@ namespace SailSim
                 public float looks = 0f;
                 public float hazards = 0.5f;
                 public float current = 1f;
+                public float navMarks = -1f;
+                public float landmarks = -1f;
                 public bool arcade = true;
                 public float minWind = 5f;
                 public float maxWind = 9f;
@@ -994,6 +1011,8 @@ namespace SailSim
                     generator.looks = g.looks;
                     generator.hazards = g.hazards;
                     generator.current = g.current;
+                    generator.navMarks = g.navMarks;
+                    generator.landmarks = g.landmarks;
                     generator.arcade = g.arcade;
                     generator.minWind = g.minWind;
                     generator.maxWind = g.maxWind;
@@ -1005,6 +1024,18 @@ namespace SailSim
                     Islands.settings = JsonUtility.FromJson<IslandConfig>(json).islands;
                     // an islands block without a map choice means the random layout (older configs)
                     if (!hasMap) map = MapKind.RandomIslands;
+                }
+                int look = json.IndexOf("\"appearance\"", StringComparison.Ordinal);
+                if (look >= 0)
+                {
+                    // {"appearance": {...}}: read with the protocol's JSON reader (any keys AppearanceSpec knows)
+                    var all = SailSim.Protocol.Json.Parse(json) as Dictionary<string, object>;
+                    object block;
+                    if (all != null && all.TryGetValue("appearance", out block) && block is Dictionary<string, object>)
+                    {
+                        try { _appearance = AppearanceSpec.Parse((Dictionary<string, object>)block, "appearance"); }
+                        catch (ArgumentException e) { Debug.LogWarning("SailSim: config appearance: " + e.Message); }
+                    }
                 }
                 Debug.Log("SailSim: loaded environment config from " + path);
                 return json.Contains("\"wind\"");

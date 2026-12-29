@@ -74,6 +74,18 @@ namespace SailSim
         /// island list is the whole truth, so a map without islands does not get the random layout.
         /// </summary>
         public bool authoredOnly;
+        /// <summary>(x, z, radius) circles where no tree grows: the houses, churches and towers of the map's landmarks.</summary>
+        public Vector3[] treeClear = new Vector3[0];
+
+        bool TreeBlocked(float x, float z)
+        {
+            for (int i = 0; i < treeClear.Length; i++)
+            {
+                float dx = x - treeClear[i].x, dz = z - treeClear[i].y;
+                if (dx * dx + dz * dz < treeClear[i].z * treeClear[i].z) return true;
+            }
+            return false;
+        }
 
         struct Island
         {
@@ -1416,6 +1428,86 @@ namespace SailSim
                 }
             }
 
+            /// <summary>
+            /// A bush: one to three rounded lobes of foliage (rings of 7, a top), normals pointing out from each lobe's
+            /// middle so it shades soft, the top a little lighter than the foot. About 35 triangles a lobe.
+            /// </summary>
+            public void AddBush(Vector3 b, float r, float h, ref SmallRng rng, Color col)
+            {
+                const int sides = 7;
+                int lobes = 1 + (int)(rng.Next01() * 2.6f);
+                Vector3[] r0 = new Vector3[sides], r1 = new Vector3[sides], r2 = new Vector3[sides];
+                for (int l = 0; l < lobes; l++)
+                {
+                    float lr = r * (l == 0 ? 1f : rng.Range(0.55f, 0.85f));
+                    float lh = h * (l == 0 ? 1f : rng.Range(0.6f, 0.9f));
+                    float oa = rng.Next01() * Mathf.PI * 2f, od = l == 0 ? 0f : r * rng.Range(0.5f, 0.9f);
+                    Vector3 c = b + new Vector3(Mathf.Cos(oa) * od, 0f, Mathf.Sin(oa) * od);
+                    Vector3 mid = c + new Vector3(0f, 0.4f * lh, 0f);
+                    float a0 = rng.Next01() * Mathf.PI * 2f;
+                    for (int k = 0; k < sides; k++)
+                    {
+                        float a = a0 + Mathf.PI * 2f * k / sides;
+                        float ca = Mathf.Cos(a), sa = Mathf.Sin(a);
+                        float j0 = rng.Range(0.75f, 1.05f), j1 = rng.Range(0.9f, 1.15f), j2 = rng.Range(0.75f, 1.05f);
+                        r0[k] = c + new Vector3(ca * lr * 0.8f * j0, -0.15f, sa * lr * 0.8f * j0);
+                        r1[k] = c + new Vector3(ca * lr * j1, lh * rng.Range(0.35f, 0.5f), sa * lr * j1);
+                        float a2 = a + 0.45f;
+                        r2[k] = c + new Vector3(Mathf.Cos(a2) * lr * 0.62f * j2, lh * rng.Range(0.75f, 0.88f), Mathf.Sin(a2) * lr * 0.62f * j2);
+                    }
+                    Vector3 top = c + new Vector3(rng.Range(-0.15f, 0.15f) * lr, lh, rng.Range(-0.15f, 0.15f) * lr);
+                    float shade = rng.Range(0.88f, 1.1f);
+                    Color lo = Scale3(col, 0.78f * shade), md = Scale3(col, shade), hi = Scale3(col, 1.12f * shade);
+                    for (int k = 0; k < sides; k++)
+                    {
+                        int k1 = (k + 1) % sides;
+                        Soft(r0[k], r1[k], r0[k1], mid, lo, md, lo);
+                        Soft(r0[k1], r1[k], r1[k1], mid, lo, md, md);
+                        Soft(r1[k], r2[k], r1[k1], mid, md, hi, md);
+                        Soft(r1[k1], r2[k], r2[k1], mid, md, hi, hi);
+                        Soft(r2[k], top, r2[k1], mid, hi, hi, hi);
+                    }
+                }
+            }
+
+            /// <summary>A clump of reeds: thin blades, each a narrow leaning triangle drawn from both sides.</summary>
+            public void AddReeds(Vector3 b, float r, ref SmallRng rng, Color col, Color tip)
+            {
+                int blades = 9 + (int)(rng.Next01() * 9f);
+                for (int k = 0; k < blades; k++)
+                {
+                    float a = rng.Next01() * Mathf.PI * 2f, d = r * Mathf.Sqrt(rng.Next01());
+                    Vector3 p = b + new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d);
+                    float h = rng.Range(1.1f, 2.3f), w = rng.Range(0.05f, 0.09f), fa = rng.Next01() * Mathf.PI * 2f;
+                    Vector3 side = new Vector3(Mathf.Cos(fa), 0f, Mathf.Sin(fa)) * w;
+                    Vector3 lean = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * (h * rng.Range(0.05f, 0.2f));
+                    Vector3 q0 = p - side, q1 = p + side, q2 = p + lean + new Vector3(0f, h, 0f);
+                    Vector3 nn = Vector3.Cross(q1 - q0, q2 - q0).normalized;
+                    nn = (nn + Vector3.up * 0.8f).normalized;
+                    Color cb = Scale3(col, rng.Range(0.85f, 1.1f));
+                    int i = v.Count;
+                    v.Add(q0); v.Add(q2); v.Add(q1);
+                    n.Add(nn); n.Add(nn); n.Add(nn);
+                    c.Add(cb); c.Add(tip); c.Add(cb);
+                    t.Add(i); t.Add(i + 1); t.Add(i + 2);
+                    t.Add(i); t.Add(i + 2); t.Add(i + 1);
+                }
+            }
+
+            static Color Scale3(Color col, float k) { return new Color(col.r * k, col.g * k, col.b * k, col.a); }
+
+            void Soft(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 mid, Color c0, Color c1, Color c2)
+            {
+                Vector3 face = Vector3.Cross(p1 - p0, p2 - p0).normalized;
+                int i = v.Count;
+                v.Add(p0); v.Add(p1); v.Add(p2);
+                n.Add((0.6f * (p0 - mid).normalized + 0.4f * face).normalized);
+                n.Add((0.6f * (p1 - mid).normalized + 0.4f * face).normalized);
+                n.Add((0.6f * (p2 - mid).normalized + 0.4f * face).normalized);
+                c.Add(c0); c.Add(c1); c.Add(c2);
+                t.Add(i); t.Add(i + 1); t.Add(i + 2);
+            }
+
             /// <summary>Drops everything added after (vertex count, triangle index count).</summary>
             public void Truncate(int verts, int tris)
             {
@@ -1467,6 +1559,7 @@ namespace SailSim
                     float shade = rng.Range(0.88f, 1.12f);
                     float pick = rng.Next01();
                     if (h < Mathf.Max(3f, isl.sandTop + 1.5f)) continue;
+                    if (TreeBlocked(q.x, q.y)) continue;
                     float sx = Height(q.x + 1.5f, q.y) - h, sz = Height(q.x, q.y + 1.5f) - h;
                     if (Mathf.Abs(sx) > 0.75f || Mathf.Abs(sz) > 0.75f) continue;
                     if (VegCover(ref isl, h, 1f - 1f / Mathf.Sqrt(1f + (sx * sx + sz * sz) / 2.25f), q.x, q.y) < 0.5f) continue;
@@ -1541,6 +1634,30 @@ namespace SailSim
                 if (VegCover(ref isl, h, slope, q.x, q.y) < 0.4f) continue;
                 pb.AddCone(new Vector3(q.x - isl.cx, h - 0.2f, q.y - isl.cz), size, 0.55f * size + 0.3f, 7, Scale(isl.grassB, shade));
                 scrub--;
+            }
+
+            // bushes: thick along the top of the beach, in patches further up (their own stream: the rest stays as it was)
+            if (isl.kind != IslandKind.Stack && isl.trees)
+            {
+                SmallRng brng = new SmallRng(MixSeed(isl.noiseSeed + 5, 7100 + index));
+                int bushes = Mathf.Min(Mathf.RoundToInt(area * 0.01f * Mathf.Clamp01(isl.veg) * (isl.kind == IslandKind.Sandy ? 0.6f : 1f)), 260);
+                for (int attempt = 0; attempt < bushes * 4 && bushes > 0; attempt++)
+                {
+                    Vector2 q = RandomPointOn(isl, ref brng, 0.97f);
+                    float keep = brng.Next01(), size = brng.Range(0.6f, 1.4f), tall = brng.Range(0.7f, 1.2f), pick = brng.Next01();
+                    float h = Height(q.x, q.y);
+                    if (h < Mathf.Max(0.8f, isl.sandTop + 0.4f)) continue;
+                    if (keep > Mathf.Lerp(1f, 0.35f, Mathf.Clamp01((h - isl.sandTop) / 8f))) continue;
+                    if (TreeBlocked(q.x, q.y)) continue;
+                    float sx = Height(q.x + 1f, q.y) - h, sz = Height(q.x, q.y + 1f) - h;
+                    float slope = 1f - 1f / Mathf.Sqrt(1f + sx * sx + sz * sz);
+                    if (VegCover(ref isl, h, slope, q.x, q.y) < 0.4f) continue;
+                    Color c = pick < 0.5f ? Color.Lerp(isl.treeB, isl.grassB, 0.35f) : pick < 0.85f ? Color.Lerp(isl.treeA, isl.treeB, 0.5f)
+                            : Color.Lerp(isl.grassB, new Color(0.42f, 0.38f, 0.2f), 0.45f);
+                    c.a = 1f;
+                    pb.AddBush(new Vector3(q.x - isl.cx, h - 0.1f, q.y - isl.cz), size, size * tall * 1.3f, ref brng, c);
+                    bushes--;
+                }
             }
 
             // boulders along the shore (and on a stack's foot: none, the stack is all rock)
@@ -1621,6 +1738,7 @@ namespace SailSim
                 float scale = rng.Range(0.8f, 1.3f);
                 float shade = rng.Range(0.85f, 1.15f);
                 if (h < 3.0f) continue;
+                if (TreeBlocked(wx, wz)) continue;
                 float sx = Height(wx + 1.5f, wz) - h;
                 float sz = Height(wx, wz + 1.5f) - h;
                 if (Mathf.Abs(sx) > 0.75f || Mathf.Abs(sz) > 0.75f) continue;

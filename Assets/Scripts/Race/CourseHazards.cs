@@ -527,6 +527,7 @@ namespace SailSim
                 var shape = new System.Random(spec.seed * 7919 + i * 104729 + 17);
                 GameObject go = Boulder(p, top, r, sides, water, lean * 0.3f, twist, shape, parent);
                 go.name = "Rock " + i;
+                GroundTruthTag.Add(go, GroundTruth.Class.Hazard, "rock-" + rocks.Count, "rock", "rock");
                 rocks.Add(new Vector3(p.x, p.y, r));
             }
         }
