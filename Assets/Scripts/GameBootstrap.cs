@@ -290,6 +290,7 @@ namespace SailSim
                 Islands.authoredOnly = true;
                 Islands.land = RaceMap.land;
                 Islands.treeClear = LandmarkBuilder.TreeClearings(RaceMap);
+                Islands.pads = LandmarkBuilder.Pads(RaceMap);
                 Islands.settings.seabedDepth = RaceMap.seabedDepth;
                 Islands.settings.maxHeight = RaceMap.maxIslandHeight;
                 startPosition = RaceMap.StartPosition(0);
@@ -448,6 +449,7 @@ namespace SailSim
             Islands.authoredOnly = true;
             Islands.land = RaceMap.land;
             Islands.treeClear = LandmarkBuilder.TreeClearings(RaceMap);
+            Islands.pads = LandmarkBuilder.Pads(RaceMap);
             Islands.settings.seabedDepth = RaceMap.seabedDepth;
             Islands.settings.maxHeight = RaceMap.maxIslandHeight;
             EnsureSun();
@@ -615,9 +617,6 @@ namespace SailSim
             r.StartHeadingDeg = headingDeg;
             r.Boat = BoatFactory.Create(r.StartPosition, r.StartHeadingDeg, livery);
             r.Boat.gameObject.name = "Sailboat " + name;
-            // only one boat can push its bow waves into the water shader: player 1's
-            BoatWake wake = r.Boat.GetComponent<BoatWake>();
-            if (wake != null) wake.writeWaterRidge = _racers.Count == 0;
             r.Boat.gameObject.AddComponent<BoatBoost>();
             if (RaceMap != null && RaceMap.tuning != null) RaceMap.tuning.Apply(r.Boat);
             r.BaseSailArea = r.Boat.sailArea;

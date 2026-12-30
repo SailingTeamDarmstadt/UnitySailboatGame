@@ -29,8 +29,10 @@ Shader "SailSim/Terrain"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.5
+            #pragma multi_compile _ SHADOWS_SCREEN
             #include "UnityCG.cginc"
             #include "UnityLightingCommon.cginc"
+            #include "AutoLight.cginc"
             #include "SailSimSky.cginc"
 
             fixed4 _HorizonColor;
@@ -56,6 +58,7 @@ Shader "SailSim/Terrain"
                 float3 nrm : TEXCOORD1;
                 float4 col : COLOR0;
                 float4 rockc : TEXCOORD2;
+                SHADOW_COORDS(3)
             };
 
             // integer hash of a lattice point: no period over any world the sim builds
@@ -88,11 +91,12 @@ Shader "SailSim/Terrain"
                 o.pos = mul(UNITY_MATRIX_VP, wp);
                 o.col = v.color;
                 o.rockc = v.rockc;
+                TRANSFER_SHADOW(o);
                 return o;
             }
 
             // the newer island looks (see the header)
-            float3 lookShade(v2f i, float3 N, float3 L)
+            float3 lookShade(v2f i, float3 N, float3 L, float shadow)
             {
                 float3 wp = i.worldPos;
                 float rock = saturate((0.95 - i.col.a) / 0.9);
@@ -197,9 +201,9 @@ Shader "SailSim/Terrain"
                 float wrap = saturate((ndl + 0.35) / 1.35);
                 float3 ambient = ShadeSH9(float4(N, 1.0));
                 float3 sky = ShadeSH9(float4(0.0, 1.0, 0.0, 1.0));
-                float3 light = 1.1 * ambient + _LightColor0.rgb * wrap * 0.9 + sky * 0.3 * (1.0 - saturate(ndl));
+                float3 light = 1.1 * ambient + _LightColor0.rgb * (wrap * 0.9 * shadow) + sky * 0.3 * (1.0 - saturate(ndl));
                 float lf = _SailSimLightFloor > 0.0 ? _SailSimLightFloor : 1.0;
-                light = max(light, float3(0.42, 0.44, 0.48) * lf);
+                light = max(light, float3(0.42, 0.44, 0.48) * (lf * lerp(0.75, 1.0, shadow)));
                 float3 col = base * light;
                 return lerp(col, float3(0.9, 0.93, 0.95) * max(light, 0.75 * lf), foam);
             }
@@ -208,23 +212,58 @@ Shader "SailSim/Terrain"
             {
                 float3 N = normalize(i.nrm);
                 float3 L = normalize(_WorldSpaceLightPos0.xyz);
+                // shadows of trees, buildings and masts lying on the ground
+                float shadow = lerp(1.0, SHADOW_ATTENUATION(i), 0.85);
                 float3 col;
                 if (i.col.a > 0.975)
                 {
                     float ndl = saturate(dot(N, L));
                     float3 ambient = ShadeSH9(float4(N, 1.0));
-                    float3 light = ambient + _LightColor0.rgb * ndl;
+                    float3 light = ambient + _LightColor0.rgb * (ndl * shadow);
                     light = max(light, float3(0.2, 0.2, 0.2) * (_SailSimLightFloor > 0.0 ? _SailSimLightFloor : 1.0));
 
                     col = i.col.rgb * light;
                 }
-                else col = lookShade(i, N, L);
+                else col = lookShade(i, N, L, shadow);
 
                 float dist = length(_WorldSpaceCameraPos - i.worldPos);
                 float fog = smoothstep(_FogStart, _FogEnd, dist);
                 col = lerp(col, SailSimFogColor((i.worldPos - _WorldSpaceCameraPos) / max(dist, 1e-4), _HorizonColor.rgb), fog);
 
                 return fixed4(col, 1.0);
+            }
+            ENDCG
+        }
+
+        // puts the ground into the camera's depth, which screen space shadows are worked out from
+        Pass
+        {
+            Tags { "LightMode"="ShadowCaster" }
+            Cull Back
+            ZWrite On
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.0
+            #pragma multi_compile_shadowcaster
+            #include "UnityCG.cginc"
+
+            struct v2f
+            {
+                V2F_SHADOW_CASTER;
+            };
+
+            v2f vert (appdata_base v)
+            {
+                v2f o;
+                TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
+                return o;
+            }
+
+            float4 frag (v2f i) : SV_Target
+            {
+                SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG
         }

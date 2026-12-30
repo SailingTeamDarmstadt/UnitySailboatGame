@@ -102,6 +102,7 @@ namespace SailSim
                         break;
                 }
 
+                LandmarkBuilder.Settle(_lms, MakeField());
                 _map.landmarks = _lms.ToArray();
                 if (_lmMarks.Count > 0)
                 {

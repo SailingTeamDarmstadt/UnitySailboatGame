@@ -72,6 +72,7 @@ namespace SailSim
             {
                 w.y = env.GetWaterHeight(w) - draft + bob;
                 n = env.GetWaterNormal(w);
+                BoatWake.Float(w, null, ref w.y, ref n);
             }
             float roll = rollAmp * Mathf.Sin(t * 1.3f + phase * 5f);
             Quaternion rot = Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(Vector3.up, n), 0.8f)
@@ -417,6 +418,7 @@ namespace SailSim
             {
                 w.y = env.GetWaterHeight(w) - 0.3f * transform.localScale.y;
                 n = env.GetWaterNormal(w);
+                BoatWake.Float(w, _wake, ref w.y, ref n);
             }
             Quaternion rot = Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(Vector3.up, n), 0.5f)
                 * Quaternion.Euler(0f, HeadingDeg, 0f) * Quaternion.Euler(-bowUpDeg, 0f, 0f);
@@ -686,7 +688,10 @@ namespace SailSim
             BoatModels.MotorCraft(spec, root.transform);
 
             var wake = root.AddComponent<BoatWake>();
-            wake.writeWaterRidge = false;
+            float sc = root.transform.localScale.x;
+            wake.length = 5.6f * sc;
+            wake.beam = 2.1f * sc;
+            wake.displacement = 1.8f * sc * sc * sc;
 
             var npc = root.AddComponent<NpcBoat>();
             npc.Init(spec);

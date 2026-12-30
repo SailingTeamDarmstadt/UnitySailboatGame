@@ -85,8 +85,11 @@ namespace SailSim
             boat.ApplyMassProperties();
             boat.ResetState(position, headingDeg);
 
-            // ---- visual wake (stern foam + bow waves)
-            root.AddComponent<BoatWake>();
+            // ---- the waves it makes
+            var wake = root.AddComponent<BoatWake>();
+            wake.length = 6f;
+            wake.displacement = boat.mass / 1000f;
+            boat.SetWake(wake);
             return boat;
         }
 

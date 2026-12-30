@@ -71,6 +71,7 @@ public class EnvironmentManager : MonoBehaviour {
 public class WaterSurface : MonoBehaviour {
     public Transform follow;   // mesh recentres under this (snapped to grid)
     // builds its own mesh + material in Awake; visuals must match GetWaterHeight
+    // (plus the boats' waves: BoatWake.Rise on the CPU, SailSimWakes.cginc in the shaders)
 }
 AppearanceSpec      // seed + optional overrides (Parse(dict, where) throws ArgumentException); Resolve(setting)
 Appearance          // Apply(spec, map) once per world after EnsureSun, before islands and water;
@@ -133,6 +134,10 @@ public class HumanControlSource : MonoBehaviour, IBoatControlSource {
 }
 public static class KeyInput { bool IsHeld(GameKey); }   // works with both input backends
 public class ChaseCamera : MonoBehaviour { public Transform target; }  // mouse only inside its viewport
+public static class Ui { }   // smooth IMGUI drawing for Hud and PauseMenu: layout units in, whole pixels out (Begin, Text, Line, Ring, ...)
+public class GraphicsOptions : MonoBehaviour {   // Low / Medium / High and the frame limit (PauseMenu, PlayerPrefs)
+    public static void SetLevel(GraphicsLevel l); public static void SetLimit(int fps);  // 0 = the display's rate
+}   // batch mode, recordings and the protocol server take neither, so their pictures do not depend on a player's choice
 public class Hud : MonoBehaviour {        // IMGUI, drawn inside cam's viewport
     public Sailboat boat; public Camera cam; public Racer racer;
 }
@@ -146,6 +151,10 @@ hand-placed (`authored`, an `IslandSpec[]`: centre, radius, height, `stretch`
 along `axisDeg`, roughness, shelf width). `land` (a `LandSpec`, `IslandManager.Land.cs`) adds land
 all round with the water carved out (lake basins, river channels, a sea beyond a coastline); the
 height is the highest of the land and the islands, and the land is built as LOD tiles with trees.
+The ground under houses, churches and land lighthouses is levelled (`IslandManager.pads`, from
+`LandmarkBuilder.Pads`) in meshes, colliders and height queries alike; `IslandManager.Field` gives the
+natural ground, without pads. Plants (`IslandManager.Trees.cs`, `TreeModels`, `FoliageAtlas`) are combined per
+100 m piece; `SailSimFoliage.cginc` holds their sway and level of detail and is shared with the ground truth.
 
 ### Race (`Assets/Scripts/Race/`)
 
@@ -174,6 +183,10 @@ MapFeatureSpec, MapFeatures  // RaceMapDefinition.features (MapGenerator.Feature
 GroundTruth         // (Sim/) segmentation, instance, depth and boxes for a camera (SailSimGT*.shaders; the water
                     // one repeats SailSimWater's wave displacement: change both together); GroundTruthTag
 WaterEffects        // (Environment/) per-camera planar reflection, wakes of the nearest boats, foam objects
+BoatWake            // (Boat/) the waves a boat makes, summed over its track: Evaluate/Rise/Float for things that
+                    // float, PushNearest bakes them into a texture (SailSimWakeBake.shader): change both together.
+                    // GetWaterHeight leaves them out; whatever floats adds them with BoatWake.Float
+WaterTextures       // (Environment/) tiling wind-wave slopes and foam for SailSim/Water, computed once
 CourseAutopilot     // IBoatControlSource that sails the course (tests, the vs-bot opponent)
 FloatingBarrel, BoostPickup, NpcBoat, rocks awash  // course hazards built by HazardBuilder from
                     // the map's barrelFields / boostPickups / npcRoutes / rockClusters;

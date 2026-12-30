@@ -1,5 +1,5 @@
 // Ground truth of the water (GroundTruth.cs): the water mesh displaced as SailSim/Water displaces it (the same
-// Gerstner waves and whirlpool funnels; the wake's small ridges are left out), writing (water, 0, distance, 1).
+// Gerstner waves, whirlpool funnels and waves of the boats), writing (water, 0, distance, 1).
 Shader "Hidden/SailSim/GTWater"
 {
     SubShader
@@ -16,6 +16,7 @@ Shader "Hidden/SailSim/GTWater"
             #pragma fragment frag
             #pragma target 3.0
             #include "UnityCG.cginc"
+            #include "SailSimWakes.cginc"
 
             float _GTClass;
             float4 _GTCamPos;
@@ -66,6 +67,8 @@ Shader "Hidden/SailSim/GTWater"
                     disp.y += A.w * s;
                 }
                 float3 wp = p0 + disp;
+                float far_ = distance(p0.xz, _GTCamPos.xz);
+                if (_SailSimWakeCount > 0.5) wp.y += SailSimWakes(wp.xz).x * (1.0 - smoothstep(120.0, 260.0, far_));
                 [loop]
                 for (int k = 0; k < 4; k++)
                 {

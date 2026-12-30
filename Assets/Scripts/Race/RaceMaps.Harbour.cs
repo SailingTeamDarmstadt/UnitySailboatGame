@@ -253,7 +253,9 @@ namespace SailSim
             // ---- the town: rows of houses up the slope behind the bay, a church above them
             var rng = new SmallRng(77u);
             Church(list, field, new Vector2(70f, -735f), 0f, 22f);
-            Church(list, field, new Vector2(28f, -304f), 50f, 14f);      // the kirk of Kirkholm
+            float turn = 50f;
+            Vector2 kirk = Plot(list, field, new Vector2(28f, -304f), 24f, ref turn);
+            Church(list, field, kirk, turn, 14f);                       // the kirk of Kirkholm
             Color[] walls = { PaintWhite, new Color(0.92f, 0.86f, 0.7f), new Color(0.55f, 0.16f, 0.12f), new Color(0.85f, 0.7f, 0.35f), new Color(0.62f, 0.7f, 0.75f) };
             for (int row = 0; row < 4; row++)
                 Houses(list, field, ref rng, new Vector2(-20f + 12f * row, -640f), 205f - 15f * row, 16f + 21f * row, 15f, walls[row], row % 2 == 0 ? RoofTile : RoofSlate, 50 + row);
@@ -286,6 +288,7 @@ namespace SailSim
             Add(list, LandmarkKind.CargoShip, new Vector2(-620f, 330f), 20f, 1, new Color(0.45f, 0.1f, 0.08f), new Color(0.8f, 0.6f, 0.15f),
                 "red bulk carrier", 42, new LandmarkPart(0, new Vector2(-620f, 330f), 0f, 20f, 170f, 26f, 9f, true)).height = 39f;
 
+            LandmarkBuilder.Settle(list, field);
             map.landmarks = list.ToArray();
         }
 
@@ -382,6 +385,33 @@ namespace SailSim
                 parts.Add(new LandmarkPart(9, p + n * (0.5f * L + 4f) + t * (side * (0.5f * (wm + finger) + 1f)), 0f, hd, L - 6f, finger + 3f, 0f, false) { keepClear = true });   // the bot keeps out of the berths
             }
             Add(list, LandmarkKind.Marina, p + n * (0.5f * L), hd, 0, PaintWhite, PaintRed, "marina", 48, parts.ToArray()).height = 14f;
+        }
+
+        /// <summary>The best plot for a church within r of p: level, dry and near, clear of the other landmarks; heading: turned
+        /// to lie along the slope.</summary>
+        static Vector2 Plot(List<LandmarkSpec> list, IslandManager.Field field, Vector2 p, float r, ref float heading)
+        {
+            Vector2 best = p;
+            float least = float.MaxValue, first = heading;
+            for (float x = -r; x <= r; x += 2f)
+                for (float z = -r; z <= r; z += 2f)
+                {
+                    Vector2 q = p + new Vector2(x, z);
+                    if (x * x + z * z > r * r) continue;
+                    bool free = true;
+                    foreach (LandmarkSpec o in list)
+                        foreach (LandmarkPart e in o.parts)
+                            free &= !LandmarkBuilder.Inside(new LandmarkPart(0, e.Position, 0f, e.heading, e.length + 40f, e.width + 40f, 0f, false), q.x, q.y);
+                    if (!free) continue;
+                    for (int k = -2; k <= 2; k++)
+                    {
+                        float hd = first + 25f * k, hi, lo = Lowest(field, q, hd, 28f, 14f, out hi);
+                        if (lo < 2.2f) continue;
+                        float score = hi - lo + 0.06f * Mathf.Sqrt(x * x + z * z) + 0.1f * Mathf.Abs(k);
+                        if (score < least) { least = score; best = q; heading = hd; }
+                    }
+                }
+            return best;
         }
 
         static void Church(List<LandmarkSpec> list, IslandManager.Field field, Vector2 q, float hd, float tower)

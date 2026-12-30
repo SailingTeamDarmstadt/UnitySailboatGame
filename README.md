@@ -22,7 +22,7 @@ there are no prefabs or materials to maintain.
 | T | The same, in newly drawn random conditions (light, wind, waves) |
 | Right mouse drag, scroll | Orbit / zoom camera (split screen: the view under the pointer) |
 | H | Hide HUD |
-| Esc | Pause; settings for wind, waves, game mode and bot level |
+| Esc | Pause; settings for wind, waves, graphics, frame rate, game mode and bot level |
 | 1 / 2 / 3 | Solo / race the bot / two-player split screen |
 | B | Bot level: Easy → Normal → Hard (vs-bot mode) |
 
@@ -150,6 +150,31 @@ Unity -batchmode -projectPath . -executeMethod SailSim.EditorTools.BotTest.Run \
   -sailsim-mode bot -sailsim-bot normal -bottest-delay 9 -logFile bot.log
 grep '^BOTTEST' bot.log
 ```
+
+## Graphics settings
+
+In the Esc menu, remembered between runs. They change the picture only, never the simulation.
+
+- **Frames per second:** at most 30, 60 (default), 120 or as many as the display shows. While another program is in
+  front the game draws 10 (not in the browser).
+- **Level:** Low, Medium (default in the browser) or High (default elsewhere).
+
+| | High | Medium | Low |
+|---|---|---|---|
+| water shader | full | fewer layers of detail | fewer layers of detail |
+| reflections of shore and boats | half resolution | quarter resolution | none |
+| shadows | to 150 m, 4 cascades | to 70 m, 2 cascades | none |
+| trees in full detail | to about 200 m | to about 120 m | to about 70 m |
+| objects with foam round them | 32 | 16 | 8 |
+| ms a frame, chase camera, 1920×1080 | 5.1 | 4.0 | 3.2 |
+| ms a frame, chase camera, 3024×1964 | 9.1 | 7.2 | 5.5 |
+
+Measured on an Apple M5 Pro, each part switched off in turn: at 1920×1080 the water is 3.6 of the 5.1 ms, shadows
+0.6 (1.2 among trees), the boats' waves 0.5, reflections 0.3 to 0.5, anti-aliasing next to nothing.
+
+Batch mode, recordings and the protocol server ignore the saved choices: they render as the project's quality settings
+say (the same picture as High) and without a limit. `-sailsim-graphics low|medium|high` and `-sailsim-fps N` (0 = the
+display's rate) work there too. See `GraphicsOptions`.
 
 ## Wind and waves
 
@@ -492,11 +517,31 @@ truth leaves them out.
 `VideoRecorder` included) gets a low resolution mirrored view drawn into the water just before it:
 shores, islands, landmarks, buoys and boats are reflected, warped by the waves and the wind ripples,
 strongest on calm water and not rendered above 1.2 m waves (`-sailsim-reflections off|low|medium|high`,
-medium by default, low in the browser; 0.5-2 ms a frame). The nearest boat to the camera pushes full
-bow waves into the water, the next three simpler ones. Foam: the shore band widens with the waves and
+as the graphics level says without it; 0.3 to 0.5 ms a frame).
+Foam: the shore band widens with the waves and
 surf lines run in once they pass about 0.25 m; rings of wash at the waterline of buoys, rocks, piles
 and pens (up to 32 within 350 m). The ripples follow the wind field the boats feel (patches, gust
 fronts drifting downwind); glassy below about 2 m/s, whitecaps from about 6.5 m/s, streaks above 11.
+Small waves come from a tiling texture of a wind sea (`WaterTextures.cs`); what a far pixel can no longer
+show of them counts as roughness, which widens the sun's path and darkens the water towards the horizon.
+
+**Boat waves** (`BoatWake.cs`, `SailSimWakeBake.shader`). A wake is computed, not drawn: every stretch of
+a boat's track sends out a ring of deep-water waves, long ones faster than short ones, and their sum is the
+wake, with the diverging and the transverse waves inside the 19.5 degree wedge, longer waves at higher
+speed, bent wakes in turns, and waves that run on after the boat has stopped. The water surface itself moves
+with them (the eight boats nearest the camera; ground truth too), and foams where they are steep enough to
+break. They are part of the simulation: the wakes of other boats lift and tilt buoys, moored boats, motorboats
+and sailboats, on the simulation clock and so deterministic. A boat does not feel its own.
+`BoatWake.affectsFloating = false` keeps them out of the physics.
+
+**Buildings on slopes** (`IslandManager.Pads.cs`). The ground under a building is levelled, partly cut into the
+hill and partly filled. What height is left goes into the building: churches stand on a walled terrace with
+steps, houses on steep plots get a stone cellar storey with a garage facing downhill and the front door uphill.
+
+**Plants** (`TreeModels.cs`, `FoliageAtlas.cs`, `SailSimFoliage.shader`). Spruce, Scots pine, beech or oak, birch,
+bushes and reeds are seeded prototype meshes with leaf cards from an atlas drawn in code. They sway with the
+wind on sim time, and from about 200 m are one camera-facing card each. The ground receives the shadows of
+trees, buildings and masts.
 
 **Land** (`LandSpec`, `Assets/Scripts/Terrain/LandSpec.cs`): land everywhere, with the water carved
 out of it by lake basins (island-like outlines), channels (a polyline with a half width per point:

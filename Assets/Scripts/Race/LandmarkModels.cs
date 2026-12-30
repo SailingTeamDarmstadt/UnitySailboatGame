@@ -460,6 +460,14 @@ namespace SailSim
                             Vector3 q = Vector3.Lerp(a, b, i / 4f);
                             k.BoxB(new Vector3(0f, -6f, q.z), new Vector3(p.width * 0.7f, q.y - 0.8f + 6f, 1.2f), c * 0.9f);
                         }
+                        // the landward end on walled fill, down into the ground whichever way it slopes
+                        k.surface = Surface.Stone;
+                        for (int i = 0; i < 8; i++)
+                        {
+                            Vector3 q = Vector3.Lerp(b, a, (i + 0.5f) * 0.045f);
+                            k.BoxB(new Vector3(0f, -6f, q.z - (i == 0 ? 0.4f : 0f)), new Vector3(p.width + 0.5f, q.y + 6f, 0.046f * p.length + (i == 0 ? 0.8f : 0f)), c * 0.8f);
+                        }
+                        k.surface = Surface.Plain;
                         break;
                     }
                     case 3:
@@ -561,6 +569,7 @@ namespace SailSim
             {
                 p.y = env.GetWaterHeight(p);
                 n = env.GetWaterNormal(p);
+                BoatWake.Float(p, null, ref p.y, ref n);
             }
             Quaternion rot = Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(Vector3.up, n), 0.6f) * Quaternion.Euler(0f, yaw, 0f);
             if (snap || _rb == null) { transform.SetPositionAndRotation(p, rot); if (_rb != null) { _rb.position = p; _rb.rotation = rot; } }

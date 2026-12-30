@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace SailSim
@@ -29,7 +30,10 @@ namespace SailSim
             Surface skin = boards ? Surface.Boards : dark ? Surface.Brick : Surface.Plain;
             if (dark && !boards) wall = Color.Lerp(wall, BrickRed, 0.5f);
             Color trim = White, plinth = dark ? Stone * 0.8f : Stone;
-            k.BoxB(new Vector3(0f, -2.5f, 0f), new Vector3(W + 0.12f, 2.8f, L + 0.12f), plinth);
+            bool cellar = p.drop > 1.5f && (p.side == 1 || p.side == 2);
+            float under = p.drop + 2.5f;
+            if (cellar) k.surface = Surface.Stone;
+            k.BoxB(new Vector3(0f, -under, 0f), new Vector3(W + 0.12f, under + 0.3f, L + 0.12f), plinth);
             k.surface = skin;
             k.BoxB(new Vector3(0f, 0.3f, 0f), new Vector3(W, H - 0.3f, L), wall);
             k.Roof(new Vector3(0f, H, 0f), L, W, rise, 0.45f, 0.3f, 0.16f, roof, Surface.Tiles, wall, trim);
@@ -80,6 +84,97 @@ namespace SailSim
             k.surface = Surface.Plain;
             k.BoxB(new Vector3(xc, top, zc), new Vector3(0.74f, 0.1f, 0.89f), Concrete);
             for (int i = -1; i <= 1; i += 2) k.Frustum(new Vector3(xc, top + 0.1f, zc + 0.18f * i), 0.1f, 0.08f, 0.25f, 6, ClayRed);
+            if (cellar) CellarFront(k, p.side == 1 ? Vector3.left : Vector3.back, (p.side == 1 ? 0.5f * W : 0.5f * L) + 0.06f, p.side == 1 ? L : W, p.drop, doorCol, trim, lit, ref r);
+        }
+
+        /// <summary>The storey in the hill, open on its downhill side: a garage gate with its drive, a door, windows if there
+        /// is room. d m from the middle to its wall, facing out, w wide, its floor drop m down.</summary>
+        static void CellarFront(MeshKit k, Vector3 outward, float d, float w, float drop, Color door, Color trim, float lit, ref SmallRng r)
+        {
+            Matrix4x4 keep = k.M;
+            k.M = keep * Matrix4x4.TRS(outward * d, Quaternion.LookRotation(outward), Vector3.one);
+            float end = r.Next01() < 0.5f ? -1f : 1f, y = -drop, gx = end * (0.5f * w - 1.65f);
+            Color gate = r.Next01() < 0.5f ? new Color(0.8f, 0.8f, 0.77f) : door;
+            k.Box(new Vector3(gx, y + 1.08f, 0.02f), new Vector3(2.7f, 2.3f, 0.1f), trim);
+            k.surface = Surface.Boards;
+            k.Box(new Vector3(gx, y + 1.02f, 0.05f), new Vector3(2.4f, 2.1f, 0.1f), gate);
+            k.surface = Surface.Plain;
+            for (int i = 1; i < 4; i++) k.Box(new Vector3(gx, y + 0.52f * i, 0.105f), new Vector3(2.4f, 0.04f, 0.02f), gate * 0.6f);
+            for (int i = -1; i <= 1; i++) k.Window(new Vector3(gx + 0.72f * i, y + 1.8f, 0.1f), Vector3.forward, Vector3.up, 0.5f, 0.28f, trim, 0.25f, 1, 1, 0.04f, 0.3f);
+            k.Beam(new Vector3(gx, y - 1.18f, -0.1f), new Vector3(gx, y - 1.4f, 3f), 2.8f, 2.5f, Concrete * 0.9f);      // the drive
+
+            float x = gx - end * 2.1f;
+            k.Box(new Vector3(x, y + 1.05f, 0.02f), new Vector3(1.15f, 2.2f, 0.1f), trim);
+            k.surface = Surface.Boards;
+            k.Box(new Vector3(x, y + 1.02f, 0.05f), new Vector3(0.92f, 2.04f, 0.1f), door);
+            k.surface = Surface.Plain;
+            k.BoxB(new Vector3(x, y - 1.2f, 0.5f), new Vector3(1.3f, 1.27f, 1f), Stone);
+            for (x -= end * 1.65f; x * -end < 0.5f * w - 0.7f; x -= end * 1.9f)
+            {
+                k.Window(new Vector3(x, y + 1.5f, 0f), Vector3.forward, Vector3.up, 1f, 0.8f, trim, 0.7f * lit, 2, 1);
+                k.Box(new Vector3(x, y + 1.05f, 0.07f), new Vector3(1.2f, 0.07f, 0.16f), Stone * 1.2f);
+            }
+            if (k.lamps != null && k.LampDraw() < 0.5f)
+            {
+                k.lamps.Frame(k.M);
+                k.lamps.Street(new Vector3(gx - end * 1.5f, y + 2.25f, 0.18f), 0.6f);
+            }
+            k.M = keep;
+        }
+
+        /// <summary>The paved terrace under a church on its levelled ground: retaining walls down into the hill, a parapet where
+        /// it stands high, steps down at the tower's door.</summary>
+        static void ChurchTerrace(MeshKit k, LandmarkSpec s)
+        {
+            LandmarkPart n = s.parts[0];
+            if (!n.graded) return;
+            Vector2 c;
+            float L, W;
+            LandmarkBuilder.ChurchPlan(s, out c, out L, out W);
+            GroundPad pad = LandmarkBuilder.Pad(s, n);
+            k.Frame(new Vector3(c.x - s.x, n.y, c.y - s.z), n.heading);
+            float hx = 0.5f * W + LandmarkBuilder.Terrace, hz = 0.5f * L + LandmarkBuilder.Terrace, deep = n.drop + 2.5f;
+            // the ground's level round the terrace, relative to its top (the pad's middle lies further out, towards the steps)
+            float mid = Vector2.Dot(new Vector2(pad.x, pad.z) - c, MapGenerator.Dir(n.heading));
+            Func<float, float, float> ground = (x, z) => pad.Level(x, z - mid) - n.y;
+            k.surface = Surface.Stone;
+            k.BoxB(new Vector3(0f, -deep, 0f), new Vector3(2f * hx, deep - 0.12f, 2f * hz), Stone * 0.95f);
+            k.surface = Surface.Plain;
+            k.BoxB(new Vector3(0f, -0.12f, 0f), new Vector3(2f * hx + 0.14f, 0.12f, 2f * hz + 0.14f), Stone * 1.25f);
+
+            const float way = 1.35f;            // half the width of the steps
+            for (int e = 0; e < 4; e++)
+            {
+                bool ends = e >= 2;             // the short sides
+                float sgn = (e & 1) == 0 ? -1f : 1f, len = ends ? hx : hz;
+                int m = Mathf.Max(2, Mathf.RoundToInt(2f * len / 1.2f));
+                for (int i = 0; i < m; i++)
+                {
+                    float u = -len + 2f * len * (i + 0.5f) / m, half = len / m;
+                    float x = ends ? u : sgn * (hx - 0.16f), z = ends ? sgn * (hz - 0.16f) : u;
+                    if (ground(x, z) > -0.65f || (e == 2 && Mathf.Abs(u) < way + half)) continue;
+                    k.surface = Surface.Stone;
+                    k.BoxB(new Vector3(x, 0f, z), ends ? new Vector3(2f * half, 0.8f, 0.32f) : new Vector3(0.32f, 0.8f, 2f * half), Stone);
+                    k.surface = Surface.Plain;
+                    k.BoxB(new Vector3(x, 0.8f, z), ends ? new Vector3(2f * half, 0.1f, 0.42f) : new Vector3(0.42f, 0.1f, 2f * half), Stone * 1.25f);
+                }
+            }
+            float foot = ground(0f, -hz);
+            int steps = Mathf.RoundToInt(LandmarkBuilder.StepRun(-foot) / LandmarkBuilder.StepTread);
+            for (int i = 1; i < steps; i++)
+            {
+                float top = foot * i / steps;
+                k.BoxB(new Vector3(0f, foot - 3f, -hz - LandmarkBuilder.StepTread * (i - 0.5f)), new Vector3(2f * way, top - foot + 3f, LandmarkBuilder.StepTread), Stone * (i % 2 == 0 ? 1.2f : 1.1f));
+            }
+            if (steps < 5) return;
+            float run = LandmarkBuilder.StepTread * (steps - 1);
+            for (int i = -1; i <= 1; i += 2)    // handrails
+            {
+                float x = i * (way - 0.08f);
+                k.Tube(new Vector3(x, 0.95f, -hz), new Vector3(x, foot + 1.1f, -hz - run), 0.03f, 4, Black);
+                k.Tube(new Vector3(x, -0.1f, -hz), new Vector3(x, 0.95f, -hz), 0.03f, 4, Black);
+                k.Tube(new Vector3(x, foot, -hz - run), new Vector3(x, foot + 1.1f, -hz - run), 0.03f, 4, Black);
+            }
         }
 
         static void HouseWindow(MeshKit k, float side, float x, float y, float z, Color trim, Color sill, float lit, int rows, bool shutters, Color shutter)
@@ -190,6 +285,7 @@ namespace SailSim
             LandmarkPart n = s.parts[0], t = s.parts[1];
             Surface skin = s.main.g < 0.5f ? Surface.Brick : s.main.g < 0.8f ? Surface.Stone : Surface.Plain;
             float L = n.length, W = n.width, H = n.height, rise = 0.62f * W;
+            ChurchTerrace(k, s);
             k.Frame(Local(s, n), n.heading);
             k.BoxB(new Vector3(0f, -2.5f, 0f), new Vector3(W + 0.3f, 3.1f, L + 0.3f), Stone);
             k.surface = skin;

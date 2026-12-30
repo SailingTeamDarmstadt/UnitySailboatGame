@@ -104,7 +104,7 @@ namespace SailSim
     public static partial class MapGenerator
     {
         /// <summary>Bumped whenever the same seed and parameters give a different map.</summary>
-        public const int Version = 4;
+        public const int Version = 5;
         public const int MaxAttempts = 100;
         /// <summary>m: shallower water counts as land in the checks (3 m, the bot's limit on flat water, + 1.5 m waves).</summary>
         public const float Shallow = 4.5f;

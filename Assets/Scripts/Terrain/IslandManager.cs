@@ -187,6 +187,7 @@ namespace SailSim
             ClearObjects();
             RemoveRiverFlow();
             if (_mat != null) Destroy(_mat);
+            if (_leafMat != null) Destroy(_leafMat);
             if (_seabedTex != null) Destroy(_seabedTex);
             if (Instance == this)
             {
@@ -221,6 +222,12 @@ namespace SailSim
         }
 
         float Height(float x, float z)
+        {
+            return Graded(x, z, NaturalHeight(x, z));
+        }
+
+        /// <summary>The ground before it is levelled for buildings (IslandManager.Pads.cs).</summary>
+        float NaturalHeight(float x, float z)
         {
             float best = IslandsHeight(x, z);
             return _land != null ? Mathf.Max(best, _land.Height(x, z, _seabed)) : best;
@@ -592,16 +599,19 @@ namespace SailSim
             _seabed = Mathf.Max(1f, settings.seabedDepth);
             _land = LandUsed(land) ? new LandRt(land) : null;
             GenerateLayout();
+            SetupPads();
             _anyLook = false;
             for (int i = 0; i < _islands.Length; i++) _anyLook |= _islands[i].kind != IslandKind.Classic;
             EnsureMaterial();
             UpdateMaterial();
 
+            FoliageBuilder.ResetCounts();
             int treesLeft = Mathf.Max(0, maxTrees);
             _lookTreesLeft = Mathf.Max(0, maxLookTrees);
             for (int i = 0; i < _islands.Length; i++)
                 BuildIsland(i, ref treesLeft);
             BuildLand();
+            FoliageBuilder.LogCounts();
             BakeSeabed();
             SetupRiverFlow();
         }
@@ -696,6 +706,7 @@ namespace SailSim
             _mat.SetColor(IdHorizon, horizonColor);
             _mat.SetFloat(IdFogStart, fogStart);
             _mat.SetFloat(IdFogEnd, Mathf.Max(fogStart + 1f, fogEnd));
+            UpdateLeafMaterial();
         }
 
         static uint MixSeed(int seed, int salt)
@@ -1180,6 +1191,7 @@ namespace SailSim
                 visMax = 300;
             }
             else if (isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed) { visCell = 1f; visMax = 320; }
+            if (visCell > 1.4f && PadsIn(isl.cx - isl.radius, isl.cz - isl.radius, 2f * isl.radius)) visCell = 1.4f;    // buildings on it: finer
 
             // visual mesh
             Mesh vis = BuildGridMesh("IslandMesh_" + index, index, visCell, visMax, true, -_seabed + 0.05f);
@@ -1209,7 +1221,7 @@ namespace SailSim
         static void SetupRenderer(MeshRenderer mr)
         {
             mr.shadowCastingMode = ShadowCastingMode.Off;
-            mr.receiveShadows = false;
+            mr.receiveShadows = true;
             mr.lightProbeUsage = LightProbeUsage.Off;
             mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
         }
@@ -1234,7 +1246,7 @@ namespace SailSim
                 for (int j = 0; j < nv; j++)
                 {
                     float wz = isl.cz - half + j * cell;
-                    hts[i * nv + j] = MeshHeight(index, wx, wz);
+                    hts[i * nv + j] = GradedMesh(wx, wz, MeshHeight(index, wx, wz));
                 }
             }
 
@@ -1388,436 +1400,6 @@ namespace SailSim
 
             float v = 0.88f + 0.24f * n;
             return new Color(c.r * v, c.g * v, c.b * v, LookAlpha(rockish));
-        }
-
-        // ------------------------------------------------------------------ decorations
-
-        sealed class PropBuilder
-        {
-            public readonly List<Vector3> v = new List<Vector3>();
-            public readonly List<Vector3> n = new List<Vector3>();
-            public readonly List<Color> c = new List<Color>();
-            public readonly List<int> t = new List<int>();
-
-            public void AddCone(Vector3 b, float r, float h, int sides, Color col)
-            {
-                for (int s = 0; s < sides; s++)
-                {
-                    float a0 = Mathf.PI * 2f * s / sides;
-                    float a1 = Mathf.PI * 2f * (s + 1) / sides;
-                    float am = 0.5f * (a0 + a1);
-                    int i = v.Count;
-                    v.Add(new Vector3(b.x + Mathf.Cos(a0) * r, b.y, b.z + Mathf.Sin(a0) * r));
-                    v.Add(new Vector3(b.x, b.y + h, b.z));
-                    v.Add(new Vector3(b.x + Mathf.Cos(a1) * r, b.y, b.z + Mathf.Sin(a1) * r));
-                    n.Add(new Vector3(Mathf.Cos(a0) * h, r, Mathf.Sin(a0) * h).normalized);
-                    n.Add(new Vector3(Mathf.Cos(am) * h, r, Mathf.Sin(am) * h).normalized);
-                    n.Add(new Vector3(Mathf.Cos(a1) * h, r, Mathf.Sin(a1) * h).normalized);
-                    c.Add(col); c.Add(col); c.Add(col);
-                    t.Add(i); t.Add(i + 1); t.Add(i + 2);
-                }
-            }
-
-            public void AddCylinder(Vector3 b, float r, float h, int sides, Color col)
-            {
-                for (int s = 0; s < sides; s++)
-                {
-                    float a0 = Mathf.PI * 2f * s / sides;
-                    float a1 = Mathf.PI * 2f * (s + 1) / sides;
-                    float c0 = Mathf.Cos(a0), s0 = Mathf.Sin(a0);
-                    float c1 = Mathf.Cos(a1), s1 = Mathf.Sin(a1);
-                    int i = v.Count;
-                    v.Add(new Vector3(b.x + c0 * r, b.y, b.z + s0 * r));            // bl
-                    v.Add(new Vector3(b.x + c0 * r, b.y + h, b.z + s0 * r));        // tl
-                    v.Add(new Vector3(b.x + c1 * r, b.y + h, b.z + s1 * r));        // tr
-                    v.Add(new Vector3(b.x + c1 * r, b.y, b.z + s1 * r));            // br
-                    n.Add(new Vector3(c0, 0f, s0));
-                    n.Add(new Vector3(c0, 0f, s0));
-                    n.Add(new Vector3(c1, 0f, s1));
-                    n.Add(new Vector3(c1, 0f, s1));
-                    c.Add(col); c.Add(col); c.Add(col); c.Add(col);
-                    t.Add(i); t.Add(i + 1); t.Add(i + 2);
-                    t.Add(i); t.Add(i + 2); t.Add(i + 3);
-                }
-            }
-
-            /// <summary>A lumpy low-poly boulder, flat shaded: a jittered ring at the base, one higher up, a top.</summary>
-            public void AddBoulder(Vector3 b, float r, float hk, ref SmallRng rng, Color col)
-            {
-                const int sides = 6;
-                Vector3[] lo = new Vector3[sides], hi = new Vector3[sides];
-                float a0 = rng.Next01() * Mathf.PI * 2f;
-                for (int k = 0; k < sides; k++)
-                {
-                    float a = a0 + Mathf.PI * 2f * k / sides;
-                    float r0 = r * rng.Range(0.8f, 1.15f), r1 = r * rng.Range(0.5f, 0.8f);
-                    lo[k] = b + new Vector3(Mathf.Cos(a) * r0, -0.3f * r, Mathf.Sin(a) * r0);
-                    hi[k] = b + new Vector3(Mathf.Cos(a + 0.4f) * r1, r * hk * rng.Range(0.45f, 0.6f), Mathf.Sin(a + 0.4f) * r1);
-                }
-                Vector3 top = b + new Vector3(rng.Range(-0.2f, 0.2f) * r, r * hk * rng.Range(0.75f, 0.95f), rng.Range(-0.2f, 0.2f) * r);
-                for (int k = 0; k < sides; k++)
-                {
-                    int k1 = (k + 1) % sides;
-                    Tri(lo[k], hi[k], lo[k1], col);
-                    Tri(lo[k1], hi[k], hi[k1], col);
-                    Tri(hi[k], top, hi[k1], col);
-                }
-            }
-
-            /// <summary>
-            /// A bush: one to three rounded lobes of foliage (rings of 7, a top), normals pointing out from each lobe's
-            /// middle so it shades soft, the top a little lighter than the foot. About 35 triangles a lobe.
-            /// </summary>
-            public void AddBush(Vector3 b, float r, float h, ref SmallRng rng, Color col)
-            {
-                const int sides = 7;
-                int lobes = 1 + (int)(rng.Next01() * 2.6f);
-                Vector3[] r0 = new Vector3[sides], r1 = new Vector3[sides], r2 = new Vector3[sides];
-                for (int l = 0; l < lobes; l++)
-                {
-                    float lr = r * (l == 0 ? 1f : rng.Range(0.55f, 0.85f));
-                    float lh = h * (l == 0 ? 1f : rng.Range(0.6f, 0.9f));
-                    float oa = rng.Next01() * Mathf.PI * 2f, od = l == 0 ? 0f : r * rng.Range(0.5f, 0.9f);
-                    Vector3 c = b + new Vector3(Mathf.Cos(oa) * od, 0f, Mathf.Sin(oa) * od);
-                    Vector3 mid = c + new Vector3(0f, 0.4f * lh, 0f);
-                    float a0 = rng.Next01() * Mathf.PI * 2f;
-                    for (int k = 0; k < sides; k++)
-                    {
-                        float a = a0 + Mathf.PI * 2f * k / sides;
-                        float ca = Mathf.Cos(a), sa = Mathf.Sin(a);
-                        float j0 = rng.Range(0.75f, 1.05f), j1 = rng.Range(0.9f, 1.15f), j2 = rng.Range(0.75f, 1.05f);
-                        r0[k] = c + new Vector3(ca * lr * 0.8f * j0, -0.15f, sa * lr * 0.8f * j0);
-                        r1[k] = c + new Vector3(ca * lr * j1, lh * rng.Range(0.35f, 0.5f), sa * lr * j1);
-                        float a2 = a + 0.45f;
-                        r2[k] = c + new Vector3(Mathf.Cos(a2) * lr * 0.62f * j2, lh * rng.Range(0.75f, 0.88f), Mathf.Sin(a2) * lr * 0.62f * j2);
-                    }
-                    Vector3 top = c + new Vector3(rng.Range(-0.15f, 0.15f) * lr, lh, rng.Range(-0.15f, 0.15f) * lr);
-                    float shade = rng.Range(0.88f, 1.1f);
-                    Color lo = Scale3(col, 0.78f * shade), md = Scale3(col, shade), hi = Scale3(col, 1.12f * shade);
-                    for (int k = 0; k < sides; k++)
-                    {
-                        int k1 = (k + 1) % sides;
-                        Soft(r0[k], r1[k], r0[k1], mid, lo, md, lo);
-                        Soft(r0[k1], r1[k], r1[k1], mid, lo, md, md);
-                        Soft(r1[k], r2[k], r1[k1], mid, md, hi, md);
-                        Soft(r1[k1], r2[k], r2[k1], mid, md, hi, hi);
-                        Soft(r2[k], top, r2[k1], mid, hi, hi, hi);
-                    }
-                }
-            }
-
-            /// <summary>A clump of reeds: thin blades, each a narrow leaning triangle drawn from both sides.</summary>
-            public void AddReeds(Vector3 b, float r, ref SmallRng rng, Color col, Color tip)
-            {
-                int blades = 9 + (int)(rng.Next01() * 9f);
-                for (int k = 0; k < blades; k++)
-                {
-                    float a = rng.Next01() * Mathf.PI * 2f, d = r * Mathf.Sqrt(rng.Next01());
-                    Vector3 p = b + new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d);
-                    float h = rng.Range(1.1f, 2.3f), w = rng.Range(0.05f, 0.09f), fa = rng.Next01() * Mathf.PI * 2f;
-                    Vector3 side = new Vector3(Mathf.Cos(fa), 0f, Mathf.Sin(fa)) * w;
-                    Vector3 lean = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * (h * rng.Range(0.05f, 0.2f));
-                    Vector3 q0 = p - side, q1 = p + side, q2 = p + lean + new Vector3(0f, h, 0f);
-                    Vector3 nn = Vector3.Cross(q1 - q0, q2 - q0).normalized;
-                    nn = (nn + Vector3.up * 0.8f).normalized;
-                    Color cb = Scale3(col, rng.Range(0.85f, 1.1f));
-                    int i = v.Count;
-                    v.Add(q0); v.Add(q2); v.Add(q1);
-                    n.Add(nn); n.Add(nn); n.Add(nn);
-                    c.Add(cb); c.Add(tip); c.Add(cb);
-                    t.Add(i); t.Add(i + 1); t.Add(i + 2);
-                    t.Add(i); t.Add(i + 2); t.Add(i + 1);
-                }
-            }
-
-            static Color Scale3(Color col, float k) { return new Color(col.r * k, col.g * k, col.b * k, col.a); }
-
-            void Soft(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 mid, Color c0, Color c1, Color c2)
-            {
-                Vector3 face = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-                int i = v.Count;
-                v.Add(p0); v.Add(p1); v.Add(p2);
-                n.Add((0.6f * (p0 - mid).normalized + 0.4f * face).normalized);
-                n.Add((0.6f * (p1 - mid).normalized + 0.4f * face).normalized);
-                n.Add((0.6f * (p2 - mid).normalized + 0.4f * face).normalized);
-                c.Add(c0); c.Add(c1); c.Add(c2);
-                t.Add(i); t.Add(i + 1); t.Add(i + 2);
-            }
-
-            /// <summary>Drops everything added after (vertex count, triangle index count).</summary>
-            public void Truncate(int verts, int tris)
-            {
-                v.RemoveRange(verts, v.Count - verts);
-                n.RemoveRange(verts, n.Count - verts);
-                c.RemoveRange(verts, c.Count - verts);
-                t.RemoveRange(tris, t.Count - tris);
-            }
-
-            void Tri(Vector3 p0, Vector3 p1, Vector3 p2, Color col)
-            {
-                Vector3 nn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-                int i = v.Count;
-                v.Add(p0); v.Add(p1); v.Add(p2);
-                n.Add(nn); n.Add(nn); n.Add(nn);
-                c.Add(col); c.Add(col); c.Add(col);
-                t.Add(i); t.Add(i + 1); t.Add(i + 2);
-            }
-        }
-
-        /// <summary>
-        /// Trees, scrub and shore boulders of a non-classic island, from its own seed (not the classic trees' stream).
-        /// Everything stands on land (height above 0), so nothing sticks out over water the land mask does not know.
-        /// </summary>
-        void BuildLookDecor(int index, Transform parent, ref int treesLeft)
-        {
-            Island isl = _islands[index];
-            SmallRng rng = new SmallRng(MixSeed(isl.noiseSeed + 1, 7000 + index));
-            PropBuilder pb = new PropBuilder();
-            Color trunkCol = new Color(0.33f, 0.26f, 0.19f);
-            float area = isl.radius * isl.radius * isl.stretch;
-
-            // trees in clumps on the vegetated, gentle ground; never fewer than three on an island (a lone conifer on an
-            // islet reads like a conical buoy). Their own budget (maxLookTrees), not the classic one.
-            int want = isl.trees ? Mathf.Min(Mathf.RoundToInt(area * 0.006f * isl.treeDensity), 160) : 0;
-            want = Mathf.Min(want, _lookTreesLeft);
-            int treeStart = pb.v.Count, treeTris = pb.t.Count, placedTrees = 0;
-            for (int clump = 0; clump < want && placedTrees < want; clump++)
-            {
-                Vector2 c0 = RandomPointOn(isl, ref rng, 0.9f);
-                int n = 3 + (int)(rng.Next01() * 6f);
-                float spread = rng.Range(3f, 9f);
-                for (int k = 0; k < n && placedTrees < want; k++)
-                {
-                    float a = rng.Next01() * Mathf.PI * 2f, rr = spread * Mathf.Sqrt(rng.Next01());
-                    Vector2 q = new Vector2(c0.x + Mathf.Cos(a) * rr, c0.y + Mathf.Sin(a) * rr);
-                    float h = Height(q.x, q.y);
-                    float scale = rng.Range(0.75f, 1.25f);
-                    float shade = rng.Range(0.88f, 1.12f);
-                    float pick = rng.Next01();
-                    if (h < Mathf.Max(3f, isl.sandTop + 1.5f)) continue;
-                    if (TreeBlocked(q.x, q.y)) continue;
-                    float sx = Height(q.x + 1.5f, q.y) - h, sz = Height(q.x, q.y + 1.5f) - h;
-                    if (Mathf.Abs(sx) > 0.75f || Mathf.Abs(sz) > 0.75f) continue;
-                    if (VegCover(ref isl, h, 1f - 1f / Mathf.Sqrt(1f + (sx * sx + sz * sz) / 2.25f), q.x, q.y) < 0.5f) continue;
-                    Vector3 b = new Vector3(q.x - isl.cx, h - 0.3f, q.y - isl.cz);
-                    bool conifer = isl.kind == IslandKind.Rocky || h > 0.3f * isl.height || pick < 0.45f;
-                    if (conifer)
-                    {
-                        Color g = Scale(isl.treeA, shade);
-                        float kk = isl.kind == IslandKind.Rocky ? 0.8f : 1f;    // wind-bent, squat on bare rock
-                        pb.AddCylinder(b, 0.3f * scale, 1.8f * scale * kk, 6, trunkCol);
-                        pb.AddCone(b + new Vector3(0f, 1.2f * scale * kk, 0f), 2.2f * scale, 4.2f * scale * kk, 8, g);
-                        pb.AddCone(b + new Vector3(0f, 3.6f * scale * kk, 0f), 1.5f * scale, 3.4f * scale * kk, 8, g);
-                    }
-                    else
-                    {
-                        Color g = Scale(isl.treeB, shade);
-                        float th = 5.5f * scale;
-                        pb.AddCylinder(b, 0.22f * scale, th, 6, trunkCol);
-                        pb.AddCone(b + new Vector3(0f, th - 0.4f, 0f), 2.8f * scale, 1.4f * scale, 8, g);
-                        pb.AddCone(b + new Vector3(0f, th - 1.6f, 0f), 2.4f * scale, 1.4f * scale, 8, g);
-                    }
-                    placedTrees++;
-                }
-            }
-            if (placedTrees < 3)
-            {
-                pb.Truncate(treeStart, treeTris);
-                placedTrees = 0;
-            }
-            _lookTreesLeft -= placedTrees;
-
-            // talus: fallen blocks at the foot of cliffs and stacks, half in the water (their tops stay under 1 m above
-            // it, too small to matter for the land grid)
-            int talus = isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Stack || isl.kind == IslandKind.Mixed
-                ? Mathf.Min(Mathf.RoundToInt(2f * Mathf.PI * isl.radius * isl.stretch / (isl.kind == IslandKind.Stack ? 4f : 7f)), 70) : 0;
-            for (int attempt = 0; attempt < talus * 3 && talus > 0; attempt++)
-            {
-                float ang = rng.Next01() * Mathf.PI * 2f;
-                float ca = Mathf.Cos(ang), sa = Mathf.Sin(ang);
-                float size = rng.Range(0.35f, 0.9f), off = rng.Range(-0.3f, 2.2f), hk = rng.Range(0.6f, 1.1f);
-                // walk out to the waterline
-                float rad = 0.3f * isl.radius, step = Mathf.Max(0.25f, isl.radius / 40f);
-                Vector2 q = IslandPoint(isl, ca * rad, sa * rad);
-                while (rad < 1.6f * isl.radius && Height(q.x, q.y) > 0f) { rad += step; q = IslandPoint(isl, ca * rad, sa * rad); }
-                if (rad >= 1.6f * isl.radius) continue;
-                Vector2 w = IslandPoint(isl, ca * (rad + off), sa * (rad + off));
-                float h = Height(w.x, w.y);
-                if (h < -1.2f || h > 0.6f) continue;
-                float steep = Height(IslandPoint(isl, ca * (rad - 2f), sa * (rad - 2f)).x, IslandPoint(isl, ca * (rad - 2f), sa * (rad - 2f)).y);
-                if (steep < 1.5f) continue;          // only under real cliffs
-                float baseY = Mathf.Max(h, -0.5f);
-                size = Mathf.Min(size, (0.9f - baseY) / (0.95f * hk));
-                if (size < 0.3f) continue;
-                Color rc = Color.Lerp(isl.rockA, isl.rockB, rng.Next01());
-                rc.a = LookAlpha(0.9f);
-                pb.AddBoulder(new Vector3(w.x - isl.cx, baseY, w.y - isl.cz), size, hk, ref rng, rc);
-                talus--;
-            }
-
-            // low scrub on vegetated patches (sandy, rocky and mixed islands)
-            int scrub = isl.kind == IslandKind.Sandy || isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed
-                ? Mathf.Min(Mathf.RoundToInt(area * 0.003f * isl.veg), 70) : 0;
-            for (int attempt = 0; attempt < scrub * 4 && scrub > 0; attempt++)
-            {
-                Vector2 q = RandomPointOn(isl, ref rng, 0.97f);
-                float h = Height(q.x, q.y);
-                float size = rng.Range(0.7f, 1.6f);
-                float shade = rng.Range(0.75f, 1f);
-                if (h < 0.8f) continue;
-                float sx = Height(q.x + 1f, q.y) - h, sz = Height(q.x, q.y + 1f) - h;
-                float slope = 1f - 1f / Mathf.Sqrt(1f + sx * sx + sz * sz);
-                if (VegCover(ref isl, h, slope, q.x, q.y) < 0.4f) continue;
-                pb.AddCone(new Vector3(q.x - isl.cx, h - 0.2f, q.y - isl.cz), size, 0.55f * size + 0.3f, 7, Scale(isl.grassB, shade));
-                scrub--;
-            }
-
-            // bushes: thick along the top of the beach, in patches further up (their own stream: the rest stays as it was)
-            if (isl.kind != IslandKind.Stack && isl.trees)
-            {
-                SmallRng brng = new SmallRng(MixSeed(isl.noiseSeed + 5, 7100 + index));
-                int bushes = Mathf.Min(Mathf.RoundToInt(area * 0.01f * Mathf.Clamp01(isl.veg) * (isl.kind == IslandKind.Sandy ? 0.6f : 1f)), 260);
-                for (int attempt = 0; attempt < bushes * 4 && bushes > 0; attempt++)
-                {
-                    Vector2 q = RandomPointOn(isl, ref brng, 0.97f);
-                    float keep = brng.Next01(), size = brng.Range(0.6f, 1.4f), tall = brng.Range(0.7f, 1.2f), pick = brng.Next01();
-                    float h = Height(q.x, q.y);
-                    if (h < Mathf.Max(0.8f, isl.sandTop + 0.4f)) continue;
-                    if (keep > Mathf.Lerp(1f, 0.35f, Mathf.Clamp01((h - isl.sandTop) / 8f))) continue;
-                    if (TreeBlocked(q.x, q.y)) continue;
-                    float sx = Height(q.x + 1f, q.y) - h, sz = Height(q.x, q.y + 1f) - h;
-                    float slope = 1f - 1f / Mathf.Sqrt(1f + sx * sx + sz * sz);
-                    if (VegCover(ref isl, h, slope, q.x, q.y) < 0.4f) continue;
-                    Color c = pick < 0.5f ? Color.Lerp(isl.treeB, isl.grassB, 0.35f) : pick < 0.85f ? Color.Lerp(isl.treeA, isl.treeB, 0.5f)
-                            : Color.Lerp(isl.grassB, new Color(0.42f, 0.38f, 0.2f), 0.45f);
-                    c.a = 1f;
-                    pb.AddBush(new Vector3(q.x - isl.cx, h - 0.1f, q.y - isl.cz), size, size * tall * 1.3f, ref brng, c);
-                    bushes--;
-                }
-            }
-
-            // boulders along the shore (and on a stack's foot: none, the stack is all rock)
-            int boulders = isl.kind == IslandKind.Rocky || isl.kind == IslandKind.Mixed || isl.kind == IslandKind.Green
-                ? Mathf.Min(Mathf.RoundToInt(2f * Mathf.PI * isl.radius * isl.stretch / (isl.kind == IslandKind.Green ? 30f : 12f)), 60) : 0;
-            for (int attempt = 0; attempt < boulders * 5 && boulders > 0; attempt++)
-            {
-                float ang = rng.Next01() * Mathf.PI * 2f;
-                float rad = isl.radius * rng.Range(0.75f, 1.05f);
-                Vector2 q = IslandPoint(isl, Mathf.Cos(ang) * rad, Mathf.Sin(ang) * rad);
-                float h = Height(q.x, q.y);
-                float size = rng.Range(0.4f, 1.1f);
-                if (h < 0.15f || h > 3f) continue;
-                Color rc = Color.Lerp(isl.rockA, isl.rockB, rng.Next01());
-                rc.a = LookAlpha(0.9f);
-                pb.AddBoulder(new Vector3(q.x - isl.cx, h, q.y - isl.cz), size, rng.Range(0.7f, 1.2f), ref rng, rc);
-                boulders--;
-            }
-
-            if (pb.v.Count == 0) return;
-            Mesh m = new Mesh();
-            m.name = "IslandDecor_" + index;
-            if (pb.v.Count > 65000) m.indexFormat = IndexFormat.UInt32;
-            m.SetVertices(pb.v);
-            m.SetNormals(pb.n);
-            m.SetColors(pb.c);
-            var rockUv = new List<Vector4>(pb.c.Count);
-            foreach (Color pc in pb.c) rockUv.Add(new Vector4(pc.r, pc.g, pc.b, 1f));
-            m.SetUVs(1, rockUv);
-            m.SetTriangles(pb.t, 0);
-            m.RecalculateBounds();
-            _meshes.Add(m);
-            GameObject tg = new GameObject("Decor_" + index);
-            tg.transform.SetParent(parent, false);
-            _objects.Add(tg);
-            tg.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer mr = tg.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = _mat;
-            SetupRenderer(mr);
-        }
-
-        /// <summary>World (x, z) of island-frame offsets (across, along before stretch).</summary>
-        static Vector2 IslandPoint(Island isl, float lAcross, float lAlongUnstretched)
-        {
-            float lAlong = lAlongUnstretched * isl.stretch;
-            return new Vector2(isl.cx + lAcross * isl.uz + lAlong * isl.ux, isl.cz - lAcross * isl.ux + lAlong * isl.uz);
-        }
-
-        static Vector2 RandomPointOn(Island isl, ref SmallRng rng, float frac)
-        {
-            float ang = rng.Next01() * Mathf.PI * 2f;
-            float rad = isl.radius * frac * Mathf.Sqrt(rng.Next01());
-            return IslandPoint(isl, Mathf.Cos(ang) * rad, Mathf.Sin(ang) * rad);
-        }
-
-        void BuildTrees(int index, Transform parent, ref int treesLeft)
-        {
-            Island isl = _islands[index];
-            int want = Mathf.Min(Mathf.RoundToInt(isl.radius * isl.radius * isl.stretch * 0.0015f), 40);
-            want = Mathf.Min(want, treesLeft);
-            if (want <= 0) return;
-
-            SmallRng rng = new SmallRng(MixSeed(settings.seed, 5000 + index));
-            PropBuilder pb = new PropBuilder();
-            int placedCount = 0;
-            Color trunkCol = new Color(0.35f, 0.25f, 0.15f);
-
-            for (int attempt = 0; attempt < want * 6 && placedCount < want; attempt++)
-            {
-                float ang = rng.Next01() * Mathf.PI * 2f;
-                float rad = isl.radius * 0.95f * Mathf.Sqrt(rng.Next01());
-                float lAcross = Mathf.Cos(ang) * rad;
-                float lAlong = Mathf.Sin(ang) * rad * isl.stretch;
-                float wx = isl.cx + lAcross * isl.uz + lAlong * isl.ux;
-                float wz = isl.cz - lAcross * isl.ux + lAlong * isl.uz;
-                float h = Height(wx, wz);
-                float pick = rng.Next01();
-                float scale = rng.Range(0.8f, 1.3f);
-                float shade = rng.Range(0.85f, 1.15f);
-                if (h < 3.0f) continue;
-                if (TreeBlocked(wx, wz)) continue;
-                float sx = Height(wx + 1.5f, wz) - h;
-                float sz = Height(wx, wz + 1.5f) - h;
-                if (Mathf.Abs(sx) > 0.75f || Mathf.Abs(sz) > 0.75f) continue;
-
-                Vector3 b = new Vector3(wx - isl.cx, h - 0.3f, wz - isl.cz);
-                bool conifer = h > 0.3f * isl.height || pick < 0.4f;
-                if (conifer)
-                {
-                    Color g = new Color(0.12f * shade, 0.30f * shade, 0.14f * shade);
-                    pb.AddCylinder(b, 0.3f * scale, 1.8f * scale, 6, trunkCol);
-                    pb.AddCone(b + new Vector3(0f, 1.2f * scale, 0f), 2.2f * scale, 4.2f * scale, 8, g);
-                    pb.AddCone(b + new Vector3(0f, 3.6f * scale, 0f), 1.5f * scale, 3.4f * scale, 8, g);
-                }
-                else
-                {
-                    Color g = new Color(0.22f * shade, 0.50f * shade, 0.15f * shade);
-                    float th = 5.5f * scale;
-                    pb.AddCylinder(b, 0.22f * scale, th, 6, trunkCol);
-                    pb.AddCone(b + new Vector3(0f, th - 0.4f, 0f), 2.8f * scale, 1.4f * scale, 8, g);
-                }
-                placedCount++;
-            }
-
-            treesLeft -= placedCount;
-            if (placedCount == 0) return;
-
-            Mesh m = new Mesh();
-            m.name = "IslandTrees_" + index;
-            if (pb.v.Count > 65000) m.indexFormat = IndexFormat.UInt32;
-            m.SetVertices(pb.v);
-            m.SetNormals(pb.n);
-            m.SetColors(pb.c);
-            m.SetTriangles(pb.t, 0);
-            m.RecalculateBounds();
-            _meshes.Add(m);
-
-            GameObject tg = new GameObject("Trees_" + index);
-            tg.transform.SetParent(parent, false);
-            _objects.Add(tg);
-            tg.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer mr = tg.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = _mat;
-            SetupRenderer(mr);
         }
     }
 }

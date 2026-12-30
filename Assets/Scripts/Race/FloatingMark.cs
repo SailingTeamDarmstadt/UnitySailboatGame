@@ -63,6 +63,7 @@ namespace SailSim
             {
                 h = env.GetWaterHeight(p);
                 n = env.GetWaterNormal(p);
+                BoatWake.Float(p, null, ref h, ref n);
                 if (weathervane)
                 {
                     Vector3 w = env.GetWind(p);

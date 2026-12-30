@@ -24,7 +24,8 @@ namespace SailSim
         private const float DialRadius = 72f;
         private const float MinimapSize = 240f;
         private const float SharedMinimapSize = 340f;
-        private const int MinimapResolution = 160;
+        private const int MinimapResolution = 512;
+        private const int MinimapSamples = 161;       // ground heights each way: they are the slow part, the picture is drawn between them
         private const string HelpText = "A/D rudder · W/S sail out/in · R reset · RMB orbit · scroll zoom · H hide HUD · Esc settings";
 
         private const string PadHelpText = "Gamepad: left stick rudder · LT/RT sail out/in · Y restart · View HUD · Menu settings";
@@ -43,9 +44,8 @@ namespace SailSim
         private GUIStyle keyStyle;
         private GUIStyle keyHeaderStyle;
         private GUIStyle boostStyle;
-        private bool stylesCreated;
+        private float stylesScale;            // the scale the styles were made for
 
-        private Texture2D discTexture;
         private Texture2D minimapTexture;
         private float minimapSignature;
         private float minimapExtent = 500f;
@@ -69,11 +69,8 @@ namespace SailSim
             GameBootstrap boot = GameBootstrap.Instance;
             if (boot != null && boot.Pause != null && boot.Pause.Paused) return;   // the pause menu has the screen
 
-            EnsureStyles();
-
             Matrix4x4 savedMatrix = GUI.matrix;
             Color savedColor = GUI.color;
-
 
             // viewport in GUI pixels (origin top-left)
             Camera view = ViewCamera();
@@ -81,7 +78,8 @@ namespace SailSim
             Vector2 origin = new Vector2(px.x, Screen.height - px.yMax);
 
             float scale = HudScale(px);
-            GUI.matrix = Matrix4x4.TRS(new Vector3(origin.x, origin.y, 0f), Quaternion.identity, new Vector3(scale, scale, 1f));
+            Ui.Begin(origin, scale);
+            EnsureStyles();
             GUI.color = Color.white;
 
             float vw = px.width / scale;
@@ -107,57 +105,28 @@ namespace SailSim
 
         private void EnsureStyles()
         {
-            if (stylesCreated) return;
-            stylesCreated = true;
-
-            labelStyle = new GUIStyle(GUI.skin.label);
-            labelStyle.richText = true;
-            SetTextColor(labelStyle, Color.white);
-
-            headerStyle = new GUIStyle(GUI.skin.label);
-            headerStyle.fontStyle = FontStyle.Bold;
-            SetTextColor(headerStyle, Color.white);
-
-            alertStyle = new GUIStyle(GUI.skin.label);
-            alertStyle.fontStyle = FontStyle.Bold;
-            SetTextColor(alertStyle, Color.red);
-
-
-            smallStyle = new GUIStyle(GUI.skin.label);
-            smallStyle.fontSize = 11;
-            SetTextColor(smallStyle, new Color(1f, 1f, 1f, 0.85f));
-
-            centredStyle = new GUIStyle(GUI.skin.label);
-            centredStyle.alignment = TextAnchor.MiddleCenter;
-            centredStyle.fontStyle = FontStyle.Bold;
-            SetTextColor(centredStyle, Color.white);
-
-            bannerStyle = new GUIStyle(GUI.skin.label);
-            bannerStyle.alignment = TextAnchor.MiddleCenter;
-            bannerStyle.fontStyle = FontStyle.Bold;
-            bannerStyle.fontSize = 64;
-            SetTextColor(bannerStyle, Color.white);
-
-            helpStyle = new GUIStyle(labelStyle);
-            helpStyle.wordWrap = true;
-
-            tagStyle = new GUIStyle(centredStyle);
-            tagStyle.fontSize = 13;
-
-            keyStyle = new GUIStyle(labelStyle);
-            keyStyle.fontSize = 15;
-
-            keyHeaderStyle = new GUIStyle(headerStyle);
-            keyHeaderStyle.fontSize = 16;
-
-            boostStyle = new GUIStyle(centredStyle);
-            boostStyle.fontSize = 26;
+            if (stylesScale == Ui.Scale) return;
+            stylesScale = Ui.Scale;
+            const TextAnchor middle = TextAnchor.MiddleCenter;
+            labelStyle = Ui.Text(13f, Color.white);
+            headerStyle = Ui.Text(13f, Color.white, true);
+            alertStyle = Ui.Text(13f, Color.red, true);
+            smallStyle = Ui.Text(11f, new Color(1f, 1f, 1f, 0.85f));
+            centredStyle = Ui.Text(13f, Color.white, true, middle);
+            bannerStyle = Ui.Text(64f, Color.white, true, middle);
+            helpStyle = Ui.Text(13f, Color.white, false, TextAnchor.UpperLeft, true);
+            tagStyle = Ui.Text(13f, Color.white, true, middle);
+            keyStyle = Ui.Text(15f, Color.white);
+            keyHeaderStyle = Ui.Text(16f, Color.white, true);
+            boostStyle = Ui.Text(26f, Color.white, true, middle);
         }
 
-        // GUI scale for a viewport: 1 up to 1080p, larger above; half-width views shrink so the panels still fit side by side.
+        // Pixels per layout unit for a viewport: 1 up to 1080p, larger above and on dense (Retina) displays as far as the
+        // panels still fit; half-width views shrink so they fit side by side.
         private float HudScale(Rect px)
         {
-            float scale = Mathf.Max(1f, Screen.height / 1080f);
+            float dense = Mathf.Min(Ui.DisplayDensity(), Mathf.Min(Screen.height / 480f, Screen.width / 1080f));
+            float scale = Mathf.Max(1f, Mathf.Max(Screen.height / 1080f, dense));
             const float minLayoutWidth = 900f;
             if (splitScreen && px.width / scale < minLayoutWidth) scale = Mathf.Max(0.5f, px.width / minLayoutWidth);
             return scale;
@@ -176,25 +145,10 @@ namespace SailSim
         // Vertical bar between the two views, from the top down to 'bottom' (screen pixels).
         private static void DrawSplitDivider(float bottom)
         {
-            Matrix4x4 m = GUI.matrix;
-            GUI.matrix = Matrix4x4.identity;
             GUI.color = new Color(0.05f, 0.05f, 0.08f, 1f);
             float w = Mathf.Max(3f, Screen.height / 360f);
             GUI.DrawTexture(new Rect(Screen.width * 0.5f - w * 0.5f, 0f, w, bottom), Texture2D.whiteTexture);
             GUI.color = Color.white;
-            GUI.matrix = m;
-        }
-
-        private static void SetTextColor(GUIStyle s, Color c)
-        {
-            s.normal.textColor = c;
-            s.hover.textColor = c;
-            s.active.textColor = c;
-            s.focused.textColor = c;
-            s.onNormal.textColor = c;
-            s.onHover.textColor = c;
-            s.onActive.textColor = c;
-            s.onFocused.textColor = c;
         }
 
         // Left panel: numeric telemetry on top, compass dial below.
@@ -211,24 +165,24 @@ namespace SailSim
             float w = LeftPanelW - 20f;
             float ly = y + 6f;
 
-            GUI.Label(new Rect(lx, ly, w, RowH), "Speed: " + boat.SpeedKnots.ToString("F1") + " kn", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "Heading: " + boat.HeadingDeg.ToString("F0") + "°", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "Heel: " + boat.HeelDeg.ToString("F1") + "°", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "App. wind: " + boat.ApparentWindSpeed.ToString("F1") + " m/s", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "App. wind angle: " + boat.ApparentWindAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "Boom: " + boat.BoomAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "Rudder: " + boat.RudderAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
-            GUI.Label(new Rect(lx, ly, w, RowH), "Sheet: " + boat.CurrentControls.sheet.ToString("F2"), labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Speed: " + boat.SpeedKnots.ToString("F1") + " kn", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Heading: " + boat.HeadingDeg.ToString("F0") + "°", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Heel: " + boat.HeelDeg.ToString("F1") + "°", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "App. wind: " + boat.ApparentWindSpeed.ToString("F1") + " m/s", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "App. wind angle: " + boat.ApparentWindAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Boom: " + boat.BoomAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Rudder: " + boat.RudderAngleDeg.ToString("+0;-0;0") + "°", labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, w, RowH), "Sheet: " + boat.CurrentControls.sheet.ToString("F2"), labelStyle); ly += RowH;
             IslandManager islands = IslandManager.Instance;
             if (islands != null)
             {
-                GUI.Label(new Rect(lx, ly, w, RowH),
+                Ui.Label(new Rect(lx, ly, w, RowH),
                     "Depth: " + islands.GetWaterDepth(boat.transform.position).ToString("F1") + " m", labelStyle);
             }
             ly += RowH;
             if (boat.IsCapsized)
             {
-                GUI.Label(new Rect(lx, ly, w, RowH), "CAPSIZED – press R", alertStyle);
+                Ui.Label(new Rect(lx, ly, w, RowH), "CAPSIZED – press R", alertStyle);
             }
 
             Vector2 centre = new Vector2(x + LeftPanelW * 0.5f, y + textH + DialRadius + 22f);
@@ -237,15 +191,15 @@ namespace SailSim
             float legendY = centre.y + DialRadius + 16f;
             DrawLegendEntry(lx, legendY, new Color(1f, 0.3f, 0.25f), "heading");
             DrawLegendEntry(lx + 90f, legendY, Color.yellow, "apparent wind");
-            DrawLegendEntry(lx, legendY + RowH, Color.cyan, "true wind (arrows show where the wind comes from)");
+            DrawLegendEntry(lx, legendY + RowH, Color.cyan, "true wind (arrows point where it blows)");
         }
 
         private void DrawLegendEntry(float x, float y, Color c, string text)
         {
             GUI.color = c;
-            GUI.DrawTexture(new Rect(x, y + 8f, 12f, 4f), Texture2D.whiteTexture);
+            Ui.Fill(new Rect(x, y + 8f, 12f, 4f), 2f);
             GUI.color = Color.white;
-            GUI.Label(new Rect(x + 16f, y, 240f, RowH), text, smallStyle);
+            Ui.Label(new Rect(x + 16f, y, 240f, RowH), text, smallStyle);
         }
 
         // North-up compass card. The red needle is the boat's heading; the yellow and
@@ -253,9 +207,8 @@ namespace SailSim
         // from and point inwards, the way the wind blows.
         private void DrawCompassDial(Vector2 c, float r)
         {
-            if (discTexture == null) discTexture = MakeDiscTexture(128);
             GUI.color = new Color(0f, 0f, 0f, 0.6f);
-            GUI.DrawTexture(new Rect(c.x - r, c.y - r, 2f * r, 2f * r), discTexture);
+            Ui.Disc(c, r);
 
             for (int deg = 0; deg < 360; deg += 15)
             {
@@ -263,7 +216,7 @@ namespace SailSim
                 bool major = deg % 45 == 0;
                 Vector2 d = BearingToScreen(deg);
                 GUI.color = new Color(1f, 1f, 1f, cardinal ? 0.95f : 0.5f);
-                DrawLine(c + d * (r - (cardinal ? 12f : major ? 9f : 5f)), c + d * (r - 1f), cardinal ? 2.5f : 1.5f);
+                Ui.Line(c + d * (r - (cardinal ? 12f : major ? 9f : 5f)), c + d * (r - 1f), cardinal ? 2.5f : 1.5f);
             }
             GUI.color = Color.white;
             DrawCentredLabel(c + new Vector2(0f, -(r + 9f)), "N");
@@ -287,11 +240,11 @@ namespace SailSim
 
             Vector2 bow = BearingToScreen(boat.HeadingDeg);
             GUI.color = new Color(1f, 1f, 1f, 0.85f);
-            DrawLine(c, c - bow * (r * 0.45f), 4f);
+            Ui.Line(c, c - bow * (r * 0.45f), 4f);
             GUI.color = new Color(1f, 0.3f, 0.25f);
             DrawArrow(c, c + bow * (r * 0.8f), 4f, 11f);
             GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(c.x - 3f, c.y - 3f, 6f, 6f), discTexture);
+            Ui.Disc(c, 3f);
         }
 
         // Compass bearing (0 = north = up, 90 = east = right) to a GUI direction (y down).
@@ -303,28 +256,7 @@ namespace SailSim
 
         private void DrawCentredLabel(Vector2 centre, string text)
         {
-            GUI.Label(new Rect(centre.x - 12f, centre.y - 10f, 24f, 20f), text, centredStyle);
-        }
-
-        private static Texture2D MakeDiscTexture(int size)
-        {
-            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-            tex.wrapMode = TextureWrapMode.Clamp;
-            tex.hideFlags = HideFlags.HideAndDontSave;
-            Color32[] px = new Color32[size * size];
-            float half = size * 0.5f;
-            for (int j = 0; j < size; j++)
-            {
-                for (int i = 0; i < size; i++)
-                {
-                    float d = Mathf.Sqrt((i + 0.5f - half) * (i + 0.5f - half) + (j + 0.5f - half) * (j + 0.5f - half));
-                    byte alpha = (byte)(255f * Mathf.Clamp01(half - d));
-                    px[j * size + i] = new Color32(255, 255, 255, alpha);
-                }
-            }
-            tex.SetPixels32(px);
-            tex.Apply(false);
-            return tex;
+            Ui.Label(new Rect(centre.x - 12f, centre.y - 10f, 24f, 20f), text, centredStyle);
         }
 
         // ---- minimap -----------------------------------------------------------
@@ -343,7 +275,7 @@ namespace SailSim
         {
             RefreshMinimap();
             GUI.color = Color.white;
-            GUI.DrawTexture(r, minimapTexture);
+            Ui.Image(r, minimapTexture, 5f);
 
             DrawMinimapCourse(r, shared);
             DrawMinimapHazards(r);
@@ -388,8 +320,8 @@ namespace SailSim
             }
 
             GUI.color = Color.white;
-            GUI.Label(new Rect(r.xMax - 20f, r.y + 2f, 20f, 18f), "N", centredStyle);
-            GUI.Label(new Rect(r.x + 4f, r.yMax - 18f, 120f, 18f),
+            Ui.Label(new Rect(r.xMax - 20f, r.y + 2f, 20f, 18f), "N", centredStyle);
+            Ui.Label(new Rect(r.x + 4f, r.yMax - 18f, 120f, 18f),
                 (minimapExtent * 2f).ToString("F0") + " m across", smallStyle);
         }
 
@@ -398,29 +330,28 @@ namespace SailSim
         {
             RaceManager race = RaceManager.Instance;
             if (race == null) return;
-            if (discTexture == null) discTexture = MakeDiscTexture(128);
             GUI.color = new Color(0.12f, 0.11f, 0.1f, 0.95f);
             foreach (Vector3 rock in race.Rocks)
             {
                 Vector2 sp = WorldToMinimap(r, rock.x, rock.y);
-                GUI.DrawTexture(new Rect(sp.x - 2.5f, sp.y - 2.5f, 5f, 5f), discTexture);
+                Ui.Disc(sp, 2.5f);
             }
             float mapScale = r.width / (2f * minimapExtent);   // GUI px per metre
             foreach (WindPatchMarker w in race.WindPatches)
             {
                 GUI.color = w.IsGust ? new Color(0.05f, 0.12f, 0.25f, 0.8f) : new Color(0.85f, 0.95f, 1f, 0.7f);
-                DrawRing(WorldToMinimap(r, w.center.x, w.center.y), w.radius * mapScale, 1.5f);
+                Ui.Ring(WorldToMinimap(r, w.center.x, w.center.y), w.radius * mapScale, 1.5f);
             }
             foreach (Whirlpool wp in race.Whirlpools)
             {
                 Vector2 c = WorldToMinimap(r, wp.center.x, wp.center.y);
                 float rad = wp.radius * mapScale;
                 GUI.color = new Color(0.02f, 0.08f, 0.2f, 0.9f);
-                DrawRing(c, rad, 2f);
-                DrawRing(c, rad * 0.5f, 1.5f);
+                Ui.Ring(c, rad, 2f);
+                Ui.Ring(c, rad * 0.5f, 1.5f);
                 GUI.color = new Color(0.85f, 0.95f, 1f, 0.9f);
                 float a = Time.unscaledTime * (wp.clockwise ? 3f : -3f);
-                DrawLine(c, c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * rad, 1.5f);
+                Ui.Line(c, c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * rad, 1.5f);
             }
             foreach (Whale wh in race.Whales)
             {
@@ -428,14 +359,14 @@ namespace SailSim
                 {
                     Vector2 c = WorldToMinimap(r, wh.SurfaceSpot.x, wh.SurfaceSpot.y);
                     GUI.color = new Color(1f, 1f, 1f, 0.5f + 0.5f * Mathf.PingPong(Time.unscaledTime * 4f, 1f));
-                    DrawRing(c, Mathf.Max(3f, 9f * mapScale), 1.5f);
+                    Ui.Ring(c, Mathf.Max(3f, 9f * mapScale), 1.5f);
                 }
                 else if (wh.Surfaced)
                 {
                     Vector2 c = WorldToMinimap(r, wh.Position.x, wh.Position.y);
                     Vector2 bow = BearingToScreen(wh.HeadingDeg);
                     GUI.color = new Color(0.25f, 0.35f, 0.5f, 1f);
-                    DrawLine(c - bow * 5f, c + bow * 5f, 4f);
+                    Ui.Line(c - bow * 5f, c + bow * 5f, 4f);
                 }
             }
             GUI.color = new Color(0.4f, 0.95f, 1f, 0.95f);
@@ -443,16 +374,16 @@ namespace SailSim
             {
                 if (!p.Available) continue;
                 Vector2 sp = WorldToMinimap(r, p.position.x, p.position.y);
-                DrawLine(sp + new Vector2(0f, -4f), sp + new Vector2(4f, 0f), 2f);
-                DrawLine(sp + new Vector2(4f, 0f), sp + new Vector2(0f, 4f), 2f);
-                DrawLine(sp + new Vector2(0f, 4f), sp + new Vector2(-4f, 0f), 2f);
-                DrawLine(sp + new Vector2(-4f, 0f), sp + new Vector2(0f, -4f), 2f);
+                Ui.Line(sp + new Vector2(0f, -4f), sp + new Vector2(4f, 0f), 2f);
+                Ui.Line(sp + new Vector2(4f, 0f), sp + new Vector2(0f, 4f), 2f);
+                Ui.Line(sp + new Vector2(0f, 4f), sp + new Vector2(-4f, 0f), 2f);
+                Ui.Line(sp + new Vector2(-4f, 0f), sp + new Vector2(0f, -4f), 2f);
             }
             GUI.color = new Color(0.9f, 0.35f, 0.2f, 0.9f);
             foreach (FloatingBarrel br in race.Barrels)
             {
                 Vector2 sp = WorldToMinimap(r, br.Position.x, br.Position.y);
-                GUI.DrawTexture(new Rect(sp.x - 1.5f, sp.y - 1.5f, 3f, 3f), Texture2D.whiteTexture);
+                Ui.Disc(sp, 1.7f);
             }
             // darker than any racer colour, so they are not mistaken for player 1's white arrow
             GUI.color = new Color(0.45f, 0.45f, 0.5f, 0.95f);
@@ -473,7 +404,7 @@ namespace SailSim
             {
                 Vector2 p = trail[(trailStart + i) % trail.Length];
                 Vector2 sp = map.WorldToMinimap(r, p.x, p.y);
-                GUI.DrawTexture(new Rect(sp.x - 1f, sp.y - 1f, 2f, 2f), Texture2D.whiteTexture);
+                Ui.Disc(sp, 1.1f);
             }
         }
 
@@ -541,20 +472,29 @@ namespace SailSim
             Color rock = new Color(0.55f, 0.53f, 0.50f);
             float rockHeight = islands != null && islands.settings != null ? islands.settings.maxHeight * 0.6f : 20f;
 
+            const int m = MinimapSamples;
+            float[] ground = new float[m * m];
+            for (int j = 0; j < m; j++)
+                for (int i = 0; i < m; i++)
+                    ground[j * m + i] = islands == null ? -100f : islands.GetTerrainHeight(new Vector3(
+                        minimapCenter.x + (2f * i / (m - 1) - 1f) * minimapExtent, 0f, minimapCenter.y + (2f * j / (m - 1) - 1f) * minimapExtent));
+
             Color[] px = new Color[n * n];
             for (int j = 0; j < n; j++)
             {
-                float z = minimapCenter.y - minimapExtent + (j + 0.5f) / n * 2f * minimapExtent;
+                float v = (j + 0.5f) / n * (m - 1);
+                int j0 = (int)v;
                 for (int i = 0; i < n; i++)
                 {
-                    float x = minimapCenter.x - minimapExtent + (i + 0.5f) / n * 2f * minimapExtent;
-                    float h = islands != null ? islands.GetTerrainHeight(new Vector3(x, 0f, z)) : -100f;
-                    Color col;
-                    if (h < -3f) col = Color.Lerp(shallow, deep, Mathf.Clamp01((-h - 3f) / 8f));
-                    else if (h < 0f) col = shallow;
-                    else if (h < 1.5f) col = sand;
-                    else if (h < rockHeight) col = grass;
-                    else col = rock;
+                    float u = (i + 0.5f) / n * (m - 1);
+                    int i0 = (int)u, k = j0 * m + i0;
+                    float h = Mathf.Lerp(Mathf.Lerp(ground[k], ground[k + 1], u - i0), Mathf.Lerp(ground[k + m], ground[k + m + 1], u - i0), v - j0);
+                    // each border blended over about a pixel, so that shores are smooth lines
+                    Color col = Color.Lerp(shallow, deep, Mathf.Clamp01((-h - 3f) / 8f));
+                    float soft = 2f * minimapExtent / n * 0.35f;
+                    col = Color.Lerp(col, sand, Mathf.Clamp01(h / soft + 0.5f));
+                    col = Color.Lerp(col, grass, Mathf.Clamp01((h - 1.5f) / soft + 0.5f));
+                    col = Color.Lerp(col, rock, Mathf.Clamp01((h - rockHeight) / (2f * soft) + 0.5f));
                     px[j * n + i] = col;
                 }
             }
@@ -599,7 +539,7 @@ namespace SailSim
                 Vector2 b = race.WaypointPoint(i + 1);
                 bool done = e != null && (i + 1 < next || e.Finished);
                 GUI.color = done ? new Color(1f, 1f, 1f, 0.2f) : new Color(1f, 1f, 1f, 0.45f);
-                DrawLine(WorldToMinimap(r, a.x, a.y), WorldToMinimap(r, b.x, b.y), 1f);
+                Ui.Line(WorldToMinimap(r, a.x, a.y), WorldToMinimap(r, b.x, b.y), 1f);
             }
             for (int i = 0; i < n; i++)
             {
@@ -608,7 +548,7 @@ namespace SailSim
                 Vector2 a, b;
                 race.GetLine(i, out a, out b);
                 GUI.color = new Color(1f, 0.6f, 0.2f, 0.9f);
-                DrawLine(WorldToMinimap(r, a.x, a.y), WorldToMinimap(r, b.x, b.y), 2f);
+                Ui.Line(WorldToMinimap(r, a.x, a.y), WorldToMinimap(r, b.x, b.y), 2f);
             }
 
             foreach (FloatingMark m in race.Marks)
@@ -616,9 +556,9 @@ namespace SailSim
                 Vector2 sp = WorldToMinimap(r, m.anchor.x, m.anchor.y);
                 float sz = m.kind == MarkKind.CourseMark || m.kind == MarkKind.GateMark ? 5f : 3f;
                 GUI.color = Color.black;
-                GUI.DrawTexture(new Rect(sp.x - sz * 0.5f - 1f, sp.y - sz * 0.5f - 1f, sz + 2f, sz + 2f), discTexture);
+                Ui.Disc(sp, sz * 0.5f + 1f);
                 GUI.color = MarkColor(m.kind);
-                GUI.DrawTexture(new Rect(sp.x - sz * 0.5f, sp.y - sz * 0.5f, sz, sz), discTexture);
+                Ui.Disc(sp, sz * 0.5f);
             }
 
             float pulse = 0.5f + 0.5f * Mathf.PingPong(Time.unscaledTime * 2f, 1f);
@@ -627,7 +567,7 @@ namespace SailSim
                 Vector2 t = race.WaypointPoint(next);
                 Vector2 sp = WorldToMinimap(r, t.x, t.y);
                 GUI.color = new Color(1f, 1f, 1f, pulse);
-                DrawRing(sp, 8f, 1.5f);
+                Ui.Ring(sp, 8f, 1.5f);
             }
 
             // shared map: each player's next waypoint, ringed in their colour (rings nest when both aim for the same one)
@@ -642,7 +582,7 @@ namespace SailSim
                     {
                         Vector2 t = race.WaypointPoint(rc.Entrant.NextWaypoint);
                         GUI.color = WithAlpha(MarkerColor(rc), pulse);
-                        DrawRing(WorldToMinimap(r, t.x, t.y), 8f + 4f * k, 2f);
+                        Ui.Ring(WorldToMinimap(r, t.x, t.y), 8f + 4f * k, 2f);
                     }
                     k++;
                 }
@@ -657,7 +597,7 @@ namespace SailSim
             GameBootstrap boot = GameBootstrap.Instance;
             if (boot == null || boat == null) return;
 
-            GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+            Ui.Begin(Vector2.zero, scale);
             float sw = Screen.width / scale;
             float sh = Screen.height / scale;
 
@@ -669,9 +609,8 @@ namespace SailSim
             float h = pad + SharedMinimapSize + pad + keysH + 6f + keyRowH + pad;
             Rect box = new Rect((sw - w) * 0.5f, sh - h - Margin, w, h);
             DrawSplitDivider(box.y * scale);
-            GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
             GUI.color = new Color(0f, 0f, 0f, 0.75f);
-            GUI.DrawTexture(box, Texture2D.whiteTexture);
+            Ui.Fill(box, 8f);
 
             Rect map = new Rect(box.x + pad, box.y + pad, SharedMinimapSize, SharedMinimapSize);
             DrawMinimapContents(map, true);
@@ -684,30 +623,18 @@ namespace SailSim
                 float kx = box.x + pad + col * (colW + pad);
                 bool arrows = rc.Input.keys == KeyScheme.Arrows;
                 GUI.color = MarkerColor(rc);
-                GUI.DrawTexture(new Rect(kx, ky + 5f, 4f, 14f), Texture2D.whiteTexture);
+                Ui.Fill(new Rect(kx, ky + 5f, 4f, 14f), 2f);
                 GUI.color = Color.white;
-                GUI.Label(new Rect(kx + 10f, ky, colW - 10f, 24f), rc.Name, keyHeaderStyle);
-                GUI.Label(new Rect(kx + 10f, ky + 24f, colW - 10f, keyRowH), arrows ? "← / →   rudder" : "A / D   rudder", keyStyle);
-                GUI.Label(new Rect(kx + 10f, ky + 24f + keyRowH, colW - 10f, keyRowH), arrows ? "↑ / ↓   sail out / in" : "W / S   sail out / in", keyStyle);
+                Ui.Label(new Rect(kx + 10f, ky, colW - 10f, 24f), rc.Name, keyHeaderStyle);
+                Ui.Label(new Rect(kx + 10f, ky + 24f, colW - 10f, keyRowH), arrows ? "Left / Right   rudder" : "A / D   rudder", keyStyle);
+                Ui.Label(new Rect(kx + 10f, ky + 24f + keyRowH, colW - 10f, keyRowH), arrows ? "Up / Down   sail out / in" : "W / S   sail out / in", keyStyle);
                 col++;
             }
 
             GUI.color = new Color(1f, 1f, 1f, 0.85f);
-            GUI.Label(new Rect(box.x + pad, ky + keysH + 6f, w - 2f * pad, keyRowH),
+            Ui.Label(new Rect(box.x + pad, ky + keysH + 6f, w - 2f * pad, keyRowH),
                 "Esc menu · R restart · T new weather · H HUD", centredStyle);
             GUI.color = Color.white;
-        }
-
-        private static void DrawRing(Vector2 c, float radius, float thickness)
-        {
-            const int seg = 16;
-            for (int i = 0; i < seg; i++)
-            {
-                float a0 = Mathf.PI * 2f * i / seg;
-                float a1 = Mathf.PI * 2f * (i + 1) / seg;
-                DrawLine(c + new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * radius,
-                         c + new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * radius, thickness);
-            }
         }
 
         // Top centre: race clock, leg, next waypoint with distance and bearing.
@@ -731,7 +658,7 @@ namespace SailSim
             if (e.Finished) clock = "FINISHED  " + RaceManager.FormatClock(e.FinishTime);
             else if (!race.GunFired) clock = "Start in " + RaceManager.FormatClock(-race.RaceClock);
             else clock = "Race time " + RaceManager.FormatClock(race.RaceClock);
-            GUI.Label(new Rect(lx, ly, iw, RowH), race.Map.name + "   ·   " + clock, headerStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, iw, RowH), race.Map.name + "   ·   " + clock, headerStyle); ly += RowH;
 
             int legs = race.WaypointCount - 1;
             string leg = !e.Started ? "Pre-start" : e.Finished ? "Course complete" : "Leg " + e.NextWaypoint + " / " + legs;
@@ -740,10 +667,10 @@ namespace SailSim
             RaceConditions cond = GameBootstrap.Instance != null ? GameBootstrap.Instance.Conditions : null;
             if (cond != null) leg += "   ·   " + cond.Now(EnvironmentManager.Instance);      // no best time: such races do not count for it
             else if (!float.IsNaN(best)) leg += "   ·   best " + RaceManager.FormatClock(best);
-            GUI.Label(new Rect(lx, ly, iw, RowH), leg, labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, iw, RowH), leg, labelStyle); ly += RowH;
 
             string instr = race.Instruction(e);
-            GUI.Label(new Rect(lx, ly, iw, RowH), instr, e.Ocs ? alertStyle : labelStyle); ly += RowH;
+            Ui.Label(new Rect(lx, ly, iw, RowH), instr, e.Ocs ? alertStyle : labelStyle); ly += RowH;
 
             if (!e.Finished)
             {
@@ -751,7 +678,7 @@ namespace SailSim
                 Vector3 d = t - boat.transform.position;
                 d.y = 0f;
                 float brg = Mathf.Repeat(Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg, 360f);
-                GUI.Label(new Rect(lx, ly, iw, RowH),
+                Ui.Label(new Rect(lx, ly, iw, RowH),
                     "Next: " + d.magnitude.ToString("F0") + " m, bearing " + brg.ToString("000") + "°", labelStyle);
             }
             else
@@ -759,13 +686,13 @@ namespace SailSim
                 string splits = "";
                 for (int i = 1; i < e.PassTimes.Length; i++)
                     splits += (i > 1 ? "  " : "") + race.GetWaypoint(i).label + " " + RaceManager.FormatClock(e.PassTimes[i]);
-                GUI.Label(new Rect(lx, ly, iw, RowH), splits, smallStyle);
+                Ui.Label(new Rect(lx, ly, iw, RowH), splits, smallStyle);
             }
 
             if (multi)
             {
                 ly += RowH;
-                GUI.Label(new Rect(lx, ly, iw, RowH), StandingsText(race, e), labelStyle);
+                Ui.Label(new Rect(lx, ly, iw, RowH), StandingsText(race, e), labelStyle);
             }
         }
 
@@ -798,9 +725,9 @@ namespace SailSim
             string text = string.IsNullOrEmpty(boost.FlashText) ? "BOOST!" : boost.FlashText;
             Color c = boost.FlashColor;
             GUI.color = new Color(0f, 0f, 0f, 0.6f * a);
-            GUI.Label(new Rect(x + 2f, y + 2f, w, 34f), text, boostStyle);
+            Ui.Label(new Rect(x + 2f, y + 2f, w, 34f), text, boostStyle);
             GUI.color = new Color(c.r, c.g, c.b, a);
-            GUI.Label(new Rect(x, y, w, 34f), text, boostStyle);
+            Ui.Label(new Rect(x, y, w, 34f), text, boostStyle);
             GUI.color = Color.white;
         }
 
@@ -853,13 +780,13 @@ namespace SailSim
 
             Rect r = new Rect(0f, vh * 0.28f, vw, 80f);
             GUI.color = new Color(0f, 0f, 0f, 0.6f);
-            GUI.Label(new Rect(r.x + 3f, r.y + 3f, r.width, r.height), text, bannerStyle);
+            Ui.Label(new Rect(r.x + 3f, r.y + 3f, r.width, r.height), text, bannerStyle);
             GUI.color = col;
-            GUI.Label(r, text, bannerStyle);
+            Ui.Label(r, text, bannerStyle);
             if (sub != null)
             {
                 GUI.color = Color.white;
-                GUI.Label(new Rect(0f, r.yMax, vw, 26f), sub, centredStyle);
+                Ui.Label(new Rect(0f, r.yMax, vw, 26f), sub, centredStyle);
             }
             GUI.color = Color.white;
         }
@@ -870,7 +797,6 @@ namespace SailSim
             RaceManager race = RaceManager.Instance;
             RaceEntrant e = PlayerEntrant();
             if (race == null || e == null || e.Finished || view == null) return;
-            if (discTexture == null) discTexture = MakeDiscTexture(128);
 
             Vector3 world = race.WaypointWorld(e.NextWaypoint) + Vector3.up * 6f;
             Vector3 sp = view.WorldToScreenPoint(world);
@@ -886,12 +812,12 @@ namespace SailSim
             if (!behind && inner.Contains(p))
             {
                 GUI.color = new Color(1f, 0.9f, 0.2f, 0.95f);
-                DrawLine(p + new Vector2(0f, -9f), p + new Vector2(9f, 0f), 2.5f);
-                DrawLine(p + new Vector2(9f, 0f), p + new Vector2(0f, 9f), 2.5f);
-                DrawLine(p + new Vector2(0f, 9f), p + new Vector2(-9f, 0f), 2.5f);
-                DrawLine(p + new Vector2(-9f, 0f), p + new Vector2(0f, -9f), 2.5f);
+                Ui.Line(p + new Vector2(0f, -9f), p + new Vector2(9f, 0f), 2.5f);
+                Ui.Line(p + new Vector2(9f, 0f), p + new Vector2(0f, 9f), 2.5f);
+                Ui.Line(p + new Vector2(0f, 9f), p + new Vector2(-9f, 0f), 2.5f);
+                Ui.Line(p + new Vector2(-9f, 0f), p + new Vector2(0f, -9f), 2.5f);
                 GUI.color = Color.white;
-                GUI.Label(new Rect(p.x - 80f, p.y - 32f, 160f, 20f), label, centredStyle);
+                Ui.Label(new Rect(p.x - 80f, p.y - 32f, 160f, 20f), label, centredStyle);
                 return;
             }
 
@@ -907,7 +833,7 @@ namespace SailSim
             DrawArrow(edge - nd * 26f, edge, 3f, 10f);
             GUI.color = Color.white;
             Vector2 lp = edge - nd * 44f;
-            GUI.Label(new Rect(lp.x - 80f, lp.y - 10f, 160f, 20f), label, centredStyle);
+            Ui.Label(new Rect(lp.x - 80f, lp.y - 10f, 160f, 20f), label, centredStyle);
         }
 
         // Name and distance above the other boats when they are in view.
@@ -928,10 +854,10 @@ namespace SailSim
                 string label = other.Name + "  " + dist.ToString("F0") + " m";
                 Rect lr = new Rect(p.x - 90f, p.y - 22f, 180f, 20f);
                 GUI.color = new Color(0f, 0f, 0f, 0.7f);
-                GUI.Label(new Rect(lr.x + 1f, lr.y + 1f, lr.width, lr.height), label, tagStyle);
+                Ui.Label(new Rect(lr.x + 1f, lr.y + 1f, lr.width, lr.height), label, tagStyle);
                 GUI.color = other.Livery != null ? other.Livery.marker : Color.white;
-                GUI.Label(lr, label, tagStyle);
-                DrawLine(p + new Vector2(0f, -3f), p + new Vector2(0f, 6f), 2f);
+                Ui.Label(lr, label, tagStyle);
+                Ui.Line(p + new Vector2(0f, -3f), p + new Vector2(0f, 6f), 2f);
             }
             GUI.color = Color.white;
         }
@@ -962,21 +888,6 @@ namespace SailSim
 
         // ---- drawing helpers ---------------------------------------------------
 
-        // Line segment drawn as a stretched 1x1 texture in a rotated local frame, so
-        // it stays correct under the DPI scale already in GUI.matrix.
-        private static void DrawLine(Vector2 from, Vector2 to, float thickness)
-        {
-            Vector2 d = to - from;
-            float len = d.magnitude;
-            if (len < 0.5f) return;
-
-            float angle = Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg;
-            Matrix4x4 prev = GUI.matrix;
-            GUI.matrix = prev * Matrix4x4.TRS(new Vector3(from.x, from.y, 0f), Quaternion.Euler(0f, 0f, angle), Vector3.one);
-            GUI.DrawTexture(new Rect(0f, -thickness * 0.5f, len, thickness), Texture2D.whiteTexture);
-            GUI.matrix = prev;
-        }
-
         // A racer's minimap arrow in its livery colour over a dark outline, so light colours read on sand and shallows.
         private static void DrawBoatArrow(Vector2 from, Vector2 to, float thickness, float head, Color color)
         {
@@ -992,9 +903,9 @@ namespace SailSim
             if (d.sqrMagnitude < 0.25f) return;
             d.Normalize();
             Vector2 n = new Vector2(-d.y, d.x);
-            DrawLine(from, to, thickness);
-            DrawLine(to + d * (thickness * 0.4f), to - d * head + n * (head * 0.6f), thickness);
-            DrawLine(to + d * (thickness * 0.4f), to - d * head - n * (head * 0.6f), thickness);
+            Ui.Line(from, to, thickness);
+            Ui.Line(to + d * (thickness * 0.4f), to - d * head + n * (head * 0.6f), thickness);
+            Ui.Line(to + d * (thickness * 0.4f), to - d * head - n * (head * 0.6f), thickness);
         }
 
         private void DrawHelp(float vw, float vh)
@@ -1003,17 +914,17 @@ namespace SailSim
             string text = KeyInput.AnyGamepad ? helpText + "\n" + PadHelpText : helpText;
             float w = Mathf.Min(760f, vw - MinimapSize - 4f * Margin);
             if (w < 100f) return;
-            float h = helpStyle.CalcHeight(new GUIContent(text), w - 16f) + 6f;
+            float h = Ui.Height(helpStyle, text, w - 16f) + 6f;
             Rect r = new Rect(Margin, vh - h - Margin, w, h);
             DrawPanel(r);
-            GUI.Label(new Rect(r.x + 8f, r.y + 3f, w - 16f, h - 6f), text, helpStyle);
+            Ui.Label(new Rect(r.x + 8f, r.y + 3f, w - 16f, h - 6f), text, helpStyle);
         }
 
         private static void DrawPanel(Rect r)
         {
             Color prev = GUI.color;
             GUI.color = new Color(0f, 0f, 0f, 0.55f);
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
+            Ui.Fill(r, 8f);
             GUI.color = prev;
         }
 

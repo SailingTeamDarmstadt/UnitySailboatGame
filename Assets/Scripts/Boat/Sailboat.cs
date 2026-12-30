@@ -247,9 +247,12 @@ namespace SailSim
             camberVisual = 0.2f;
             lastSailForce = lastKeelForce = lastRudderForce = lastHullForce = Vector3.zero;
             UpdateVisuals(0f);
-            var wake = GetComponent<BoatWake>();
-            if (wake != null) wake.Clear();
+            if (ownWake == null) ownWake = GetComponent<BoatWake>();
+            if (ownWake != null) ownWake.Clear();
         }
+
+        /// <summary>This boat's own waves, which it does not ride on (its wave drag stands for them).</summary>
+        public void SetWake(BoatWake wake) { ownWake = wake; }
 
         /// <summary>Re-applies mass, centre of mass and inertia to the Rigidbody (call after changing colliders).</summary>
         public void ApplyMassProperties()
@@ -385,6 +388,8 @@ namespace SailSim
             Vector3 right = rot * Vector3.right;
             float g = Physics.gravity.magnitude;
             float boatMass = rb.mass;
+            wakeAt = new Vector2(pos.x, pos.z);
+            wakeRise = BoatWake.Rise(pos.x, pos.z, ownWake, out wakeSlope.x, out wakeSlope.y);
 
             // ---- 1. Buoyancy + heave/roll/pitch damping from submerged samples
             float extent = voxelSize.x * Mathf.Abs(right.y) + voxelSize.y * Mathf.Abs(up.y) + voxelSize.z * Mathf.Abs(fwd.y);
@@ -627,9 +632,15 @@ namespace SailSim
             return true;
         }
 
-        static float WaterHeight(EnvironmentManager env, Vector3 p)
+        // the waves of the other boats under the hull, as a plane through the hull's centre (this step)
+        Vector2 wakeAt, wakeSlope;
+        BoatWake ownWake;
+        float wakeRise;
+
+        float WaterHeight(EnvironmentManager env, Vector3 p)
         {
-            return env != null ? env.GetWaterHeight(p) : 0f;
+            float h = wakeRise + wakeSlope.x * (p.x - wakeAt.x) + wakeSlope.y * (p.z - wakeAt.y);
+            return env != null ? env.GetWaterHeight(p) + h : h;
         }
 
         Vector3 WaterVelocity(EnvironmentManager env, Vector3 p)

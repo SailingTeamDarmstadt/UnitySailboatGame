@@ -18,12 +18,23 @@ namespace SailSim
         public static float reflectionMaxWaves = 1.2f;
         /// <summary>Foam rings at the waterline of marks, rocks and the solid parts of landmarks.</summary>
         public static bool objectFoam = true;
-        /// <summary>Bow-wave ridges in the water mesh for the boats nearest the camera (the nearest gets 32 points
-        /// an arm, the next three 12).</summary>
+        /// <summary>The waves of the boats in the picture, for the eight nearest the camera (BoatWake).</summary>
         public static bool allWakes = true;
 
+        /// <summary>How many objects get foam round them, the nearest first (at most WaterEffects.MaxFoamObjects).</summary>
+        public static int foamObjects = WaterEffects.MaxFoamObjects;
+
         public const string Arg = "-sailsim-reflections";
-        static bool s_read;
+        static bool s_read, s_given;
+
+        /// <summary>What a graphics level asks for; reflections given on the command line stay as they are.</summary>
+        public static void SetLevel(bool reflect, float scale, int foam)
+        {
+            foamObjects = foam;
+            if (s_given) return;
+            reflections = reflect;
+            reflectionScale = scale;
+        }
 
         /// <summary>Reads the command line once (and picks low reflections for WebGL).</summary>
         public static void ReadArgs()
@@ -35,6 +46,7 @@ namespace SailSim
             for (int i = 0; i < a.Length - 1; i++)
             {
                 if (a[i] != Arg) continue;
+                s_given = true;
                 switch (a[i + 1].ToLowerInvariant())
                 {
                     case "off": reflections = false; break;
@@ -53,7 +65,7 @@ namespace SailSim
     /// </summary>
     public static class WaterEffects
     {
-        public const int WaterLayer = 4;            // Unity's built-in "Water" layer: water grids, wake ribbons, rain
+        public const int WaterLayer = 4;            // Unity's built-in "Water" layer: water grids, rain
         public const int MaxFoamObjects = 32;
 
         static readonly int IdReflTex = Shader.PropertyToID("_SailSimReflTex");
@@ -80,7 +92,7 @@ namespace SailSim
             WaterQuality.ReadArgs();
             EnvironmentManager env = EnvironmentManager.Instance;
             Vector3 cp = cam.transform.position;
-            if (WaterQuality.allWakes) BoatWake.PushNearest(cp);
+            BoatWake.PushNearest(cp);
             PushFoamObjects(cp);
             float waves = env != null && env.waves != null ? env.waves.height : 0.4f;
             bool refl = WaterQuality.reflections && waves <= WaterQuality.reflectionMaxWaves && SystemInfo.supportsRenderTextures
@@ -262,9 +274,10 @@ namespace SailSim
                 float reach = 350f;
                 foreach (FoamObj o in s_objs)
                     if (SegDist(c, o.a, o.b) - o.r < reach) s_pick.Add(o);
-                if (s_pick.Count > MaxFoamObjects)
+                int most = Mathf.Clamp(WaterQuality.foamObjects, 0, MaxFoamObjects);
+                if (s_pick.Count > most)
                     s_pick.Sort((x, y) => SegDist(c, x.a, x.b).CompareTo(SegDist(c, y.a, y.b)));
-                n = Mathf.Min(MaxFoamObjects, s_pick.Count);
+                n = Mathf.Min(most, s_pick.Count);
                 for (int i = 0; i < n; i++)
                 {
                     FoamObj o = s_pick[i];

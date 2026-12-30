@@ -166,6 +166,8 @@ namespace SailSim
             if (sh == null) sh = Shader.Find("Legacy Shaders/Diffuse");
             _mat = new Material(sh);
             _mat.name = "SailSimWater";
+            _mat.SetTexture("_RippleTex", WaterTextures.Ripples());
+            _mat.SetTexture("_FoamTex", WaterTextures.Foam());
 
             MeshRenderer mr = GetComponent<MeshRenderer>();
             if (mr == null) mr = gameObject.AddComponent<MeshRenderer>();

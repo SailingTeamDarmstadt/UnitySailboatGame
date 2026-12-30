@@ -32,8 +32,8 @@ namespace SailSim
     /// Per-frame ground truth for a camera, rendered by Unity right after (and with the pose of) the camera image:
     /// a class per pixel, an instance per pixel (every buoy, landmark, boat and hazard its own number), the distance per
     /// pixel (metres from the camera along the view ray, 0 for the sky), and from those the 2D boxes of what is in
-    /// view. Fog, rain, the wake and the glow of lamps do not exist for it; the water is drawn with the same Gerstner waves and whirlpool
-    /// funnels as SailSim/Water, so the horizon line and the troughs match the image. Trees, bushes and reeds are land.
+    /// view. Fog, rain, foam and the glow of lamps do not exist for it; the water is drawn with the same Gerstner waves, whirlpool
+    /// funnels and boat waves as SailSim/Water, so the horizon line and the troughs match the image. Trees, bushes and reeds are land.
     ///
     /// Everything is drawn with one flat shader (Resources/SailSimGT.shader, the water with SailSimGTWater.shader) into a
     /// float render target, read back once. Rows of the arrays run bottom to top (Unity's order); the encoders flip them
@@ -99,6 +99,9 @@ namespace SailSim
             public bool water;
             public Sailboat boat;      // own boat or not is decided per frame
             public int subMeshes;
+            public bool foliage;       // leaf cards: cut out and swayed like SailSim/Foliage
+            public LODGroup lod;       // drawn while the group's size on the screen is in [lodMin, lodMax)
+            public float lodMin, lodMax;
         }
 
         static Material s_mat, s_waterMat;
@@ -160,6 +163,7 @@ namespace SailSim
             Matrix4x4 view = cam.worldToCameraMatrix, proj = Projection(cam, width, height);
             cmd.SetViewProjectionMatrices(view, proj);
             Vector3 cp = cam.transform.position;
+            BoatWake.PushNearest(cp);       // the water is drawn with the waves of the boats
             cmd.SetGlobalVector(IdCamPos, new Vector4(cp.x, cp.y, cp.z, 0f));
 
             // the water beyond the water mesh: a wide plane just under the lowest trough
@@ -182,12 +186,13 @@ namespace SailSim
                     if (owner.hasBounds) owner.bounds.Encapsulate(r.bounds); else { owner.bounds = r.bounds; owner.hasBounds = true; }
                 }
                 if (!e.water && !InFrustum(s_planes, r.bounds)) continue;
+                if (e.lod != null && !LodShown(e, cam)) continue;
                 Class c = e.cls;
                 if (e.boat != null) c = e.boat == ownBoat ? Class.OwnBoat : Class.OtherBoat;
                 cmd.SetGlobalFloat(IdClass, (float)c);
                 cmd.SetGlobalFloat(IdInstance, e.instance);
                 Material m = e.water ? s_waterMat : s_mat;
-                for (int s = 0; s < e.subMeshes; s++) cmd.DrawRenderer(r, m, s, 0);
+                for (int s = 0; s < e.subMeshes; s++) cmd.DrawRenderer(r, m, s, e.foliage ? 1 : 0);
             }
             RenderTexture prev = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(cmd);
@@ -434,12 +439,13 @@ namespace SailSim
             // the wake (its trails hang under the boat's root), the rain curtain and the glow of lamps: not things, left out
             Material m0 = r.sharedMaterial;
             string shader = m0 != null && m0.shader != null ? m0.shader.name : "";
-            if (shader == WakeShader || shader == RainShader || shader == Lamps.ShaderName || r.GetComponent<RainCurtain>() != null) return null;
+            if (shader == RainShader || shader == Lamps.ShaderName || r.GetComponent<RainCurtain>() != null) return null;
             if (r.gameObject.name == "Protocol camera") return null;
             int subs = Mathf.Max(1, r.sharedMaterials.Length);
             MeshFilter mf = r.GetComponent<MeshFilter>();
             if (mf != null && mf.sharedMesh != null) subs = Mathf.Min(subs, Mathf.Max(1, mf.sharedMesh.subMeshCount));
-            var e = new Entry { r = r, subMeshes = subs, cls = Class.Other };
+            var e = new Entry { r = r, subMeshes = subs, cls = Class.Other, foliage = shader == FoliageShader };
+            FindLod(e);
             if (r.GetComponentInParent<WaterSurface>() != null) { e.cls = Class.Water; e.water = true; return e; }
             // gust and lull patches: a faint tint on the water, so the water under them; rounding arrows: an overlay
             if (r.GetComponentInParent<WindPatchMarker>() != null) return null;
@@ -495,7 +501,31 @@ namespace SailSim
             return true;
         }
 
-        const string WakeShader = "SailSim/Wake", RainShader = "SailSim/Rain";
+        const string RainShader = "SailSim/Rain", FoliageShader = "SailSim/Foliage";
+
+        static void FindLod(Entry e)
+        {
+            LODGroup g = e.r.GetComponentInParent<LODGroup>();
+            if (g == null) return;
+            float above = float.MaxValue;
+            foreach (LOD l in g.GetLODs())
+            {
+                if (Array.IndexOf(l.renderers, e.r) >= 0) { e.lod = g; e.lodMin = l.screenRelativeTransitionHeight; e.lodMax = above; return; }
+                above = l.screenRelativeTransitionHeight;
+            }
+        }
+
+        /// <summary>Whether this camera's image shows the renderer's detail level (Unity's own rule: the group's size on the screen).</summary>
+        static bool LodShown(Entry e, Camera cam)
+        {
+            Transform t = e.lod.transform;
+            Vector3 sc = t.lossyScale;
+            float size = e.lod.size * Mathf.Max(Mathf.Abs(sc.x), Mathf.Max(Mathf.Abs(sc.y), Mathf.Abs(sc.z)));
+            float half = cam.orthographic ? cam.orthographicSize
+                : Vector3.Distance(cam.transform.position, t.TransformPoint(e.lod.localReferencePoint)) * Mathf.Tan(0.5f * Mathf.Deg2Rad * cam.fieldOfView);
+            float h = 0.5f * size * QualitySettings.lodBias / Mathf.Max(1e-4f, half);
+            return h >= e.lodMin && h < e.lodMax;
+        }
 
         static float LowestTrough()
         {
