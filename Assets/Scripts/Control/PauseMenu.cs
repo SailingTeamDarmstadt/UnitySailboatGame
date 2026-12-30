@@ -139,7 +139,7 @@ namespace SailSim
             if (ModeButton(new Rect(x + 2f * (bw + 4f), y, bw, bh), "Split screen", boot.mode == GameMode.SplitScreen))
                 boot.SwitchMode(GameMode.SplitScreen);
             y += bh + 4f;
-            GUI.Label(new Rect(x, y, w, RowH), "Changing map or mode resets wind and waves.", smallStyle);
+            GUI.Label(new Rect(x, y, w, RowH), boot.RandomConditions ? "Changing map or mode draws new conditions." : "Changing map or mode resets wind and waves.", smallStyle);
             y += RowH + 10f;
 
             if (boot.mode == GameMode.VsBot)
@@ -167,9 +167,20 @@ namespace SailSim
                 if (now != on) boot.SetBoatCollisions(now);
                 y += RowH + 8f;
             }
+            bool random = GUI.Toggle(new Rect(x, y, w, RowH), boot.RandomConditions, " Random conditions", toggleStyle);
+            y += RowH;
+            GUI.Label(new Rect(x, y, w, RowH), "Best times are not saved while this is on.", smallStyle);
+            y += RowH + 6f;
+            if (random != boot.RandomConditions) boot.SetRandomConditions(random);
             if (GUI.Button(new Rect(x, y, w, bh), "Restart race  (R)", buttonStyle))
             {
                 boot.ResetBoat();
+                SetPaused(false);
+            }
+            y += bh + 6f;
+            if (GUI.Button(new Rect(x, y, w, bh), "Restart in new conditions  (T)", buttonStyle))
+            {
+                boot.RestartWithNewConditions();
                 SetPaused(false);
             }
             y += bh + 6f;

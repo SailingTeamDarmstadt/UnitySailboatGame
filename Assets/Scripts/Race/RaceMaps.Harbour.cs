@@ -84,10 +84,10 @@ namespace SailSim
                 Rock("North tooth 1a", -72f, -132f, 11f, 18f, 0f, 7), Rock("North tooth 1b", -70f, -144f, 9f, 11f, 20f, 27),
                 Rock("Cormorant Stack", -36f, -162f, 14f, 26f, 0f, 8), Rock("South tooth b", -42f, -176f, 10f, 13f, 90f, 28),
                 Rock("North tooth 2a", 2f, -132f, 11f, 16f, 0f, 13), Rock("North tooth 2b", 4f, -146f, 9f, 12f, 10f, 29),
-                // the southern wall
+                // the southern wall (Stack 12 fills the corner beside South tooth b: a notch there held boats fast in a northerly)
                 Rock("Stack 8", -136f, -161f, 7f, 7f, 100f, 30), Rock("Stack 9", -118f, -154f, 8f, 11f, 130f, 18),
                 Rock("Stack 10", -93f, -168f, 11f, 18f, 120f, 19), Rock("Stack 11", -74f, -179f, 9f, 9f, 110f, 20),
-                Rock("Stack 12", -58f, -182f, 9f, 12f, 70f, 32), Rock("Stack 13", -12f, -180f, 9f, 12f, 100f, 22),
+                Rock("Stack 12", -56f, -179f, 10.5f, 12f, 70f, 32), Rock("Stack 13", -12f, -180f, 9f, 12f, 100f, 22),
                 new IslandSpec("Lantern Rock", 82f, -242f, 17f, 7f, 1.3f, 130f, 14)
                     { kind = IslandKind.Rocky, lookSeed = 9, trees = false, shelfScale = 0.3f },
                 // Kirkholm: one tilted block. Its north-west side is a long wall of cliffs (the Kittiwake Cliffs); from the

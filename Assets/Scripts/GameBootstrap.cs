@@ -107,8 +107,18 @@ namespace SailSim
         public const string MapSettingArg = "-sailsim-map-setting";
         public const string AppearanceSeedArg = "-sailsim-appearance-seed";
 
+        /// <summary>Random conditions from the start: "off", or on (also in batch mode) with an optional number that seeds the draws (each new draw uses the next number).</summary>
+        public const string RandomConditionsArg = "-sailsim-random-conditions";
+
+        /// <summary>Random conditions: light, wind and waves are drawn at the start and again with T (Esc menu switches it off).
+        /// On by default, but not in batch mode or when the config sets wind, waves or appearance. Such races do not count for the best time.</summary>
+        public bool RandomConditions { get { return s_randomConditions && ActiveSession == null; } }
+        /// <summary>This race's drawn conditions, or null when they are the map's own.</summary>
+        public RaceConditions Conditions { get; private set; }
+
         /// <summary>The look of the game's world (config "appearance" or -sailsim-appearance-seed); null = the default look.</summary>
         AppearanceSpec _appearance;
+        bool _configSetConditions;      // the config file gives the wind or the waves
 
         // Per-player layers in split screen (water grid, rounding arrows); each camera hides the other player's.
         const int WaterLayerP1 = 29;
@@ -154,7 +164,7 @@ namespace SailSim
         public IList<Racer> Racers { get { return _racers.AsReadOnly(); } }
 
         readonly List<Racer> _racers = new List<Racer>();
-        readonly bool[] _keyWasHeld = new bool[5];
+        readonly bool[] _keyWasHeld = new bool[6];
 
         // In-game mode switches reload the scene; these carry the choice across the reload.
         static GameMode? s_modeOverride;
@@ -163,6 +173,9 @@ namespace SailSim
         static int? s_mapSeedOverride;
         static bool? s_splitCollisions;
         static bool? s_botCollisions;
+        static bool s_randomConditions;
+        static bool s_conditionsArgRead;
+        static int? s_conditionsSeed;       // given on the command line: the next draw's seed
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStatics()
@@ -173,6 +186,9 @@ namespace SailSim
             s_mapSeedOverride = null;
             s_splitCollisions = null;
             s_botCollisions = null;
+            s_randomConditions = false;
+            s_conditionsSeed = null;
+            s_conditionsArgRead = false;
             Session = null;
         }
 
@@ -281,6 +297,8 @@ namespace SailSim
             }
             EnsureSun();
             Appearance.Apply(_appearance ?? (RaceMap != null ? RaceMap.appearance : null), RaceMap);
+            ReadConditionsArg(_appearance != null || _configSetConditions);
+            DrawConditions();
             islandsGo.SetActive(true);
 
             if (!HasCourse && mode == GameMode.VsBot)
@@ -783,10 +801,60 @@ namespace SailSim
             Racer r = FindRacer(e);
             // only times sailed by hand count as records, and not in a session (its course may differ)
             if (ActiveSession != null || r == null || r.IsBot || r.Input == null || r.Boat.ControlSource != (IBoatControlSource)r.Input) return;
+            if (Conditions != null) return;      // times in random conditions cannot be compared
             r.FinishWasRecord = RaceManager.SubmitTime(RaceMap.name, e.FinishTime);
         }
 
-        /// <summary>R key: put every boat back on its start slot and restart the race countdown.</summary>
+        /// <summary>With random conditions on: new light, wind and waves.</summary>
+        void DrawConditions()
+        {
+            Conditions = null;
+            if (!RandomConditions) return;
+            int seed = s_conditionsSeed ?? (Guid.NewGuid().GetHashCode() & 0x3FFFFFFF);
+            if (s_conditionsSeed.HasValue) s_conditionsSeed = unchecked(seed + 1);
+            Conditions = RaceConditions.Draw(seed, RaceMap != null ? RaceMap.designWindDeg : 0f, RaceMap != null ? RaceMap.setting : "open");
+            Conditions.Apply(Environment, RaceMap);
+            Debug.Log("SailSim: random conditions (seed " + seed + "): " + Conditions.Summary + ", wind from " + Mathf.RoundToInt(Conditions.windDirectionDeg) + " deg");
+        }
+
+        // once per run: later the Esc menu and T decide
+        static void ReadConditionsArg(bool conditionsGiven)
+        {
+            if (s_conditionsArgRead) return;
+            s_conditionsArgRead = true;
+            string[] args = System.Environment.GetCommandLineArgs();
+            int i = Array.IndexOf(args, RandomConditionsArg);
+            // checks and recordings run in batch mode: in the map's own conditions, so their results compare
+            if (i < 0) { s_randomConditions = !Application.isBatchMode && !conditionsGiven; return; }
+            s_randomConditions = i + 1 >= args.Length || args[i + 1] != "off";
+            int seed;
+            if (i + 1 < args.Length && int.TryParse(args[i + 1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out seed))
+                s_conditionsSeed = seed;
+        }
+
+        /// <summary>Random conditions on (new ones at once) or off (back to the map's own: reloads the scene). Restarts the race.</summary>
+        public void SetRandomConditions(bool on)
+        {
+            if (on == s_randomConditions || ActiveSession != null) return;
+            s_randomConditions = on;
+            if (on) { DrawConditions(); ResetBoat(); return; }
+            s_modeOverride = mode;
+            s_botOverride = botDifficulty;
+            s_mapOverride = map;
+            s_mapSeedOverride = mapSeed;
+            ReloadCurrentScene();
+        }
+
+        /// <summary>T key: restart the race in newly drawn conditions (turns random conditions on if they were off).</summary>
+        public void RestartWithNewConditions()
+        {
+            if (ActiveSession != null) return;
+            s_randomConditions = true;
+            DrawConditions();
+            ResetBoat();
+        }
+
+        /// <summary>R key: put every boat back on its start slot and restart the race countdown, in the same conditions.</summary>
         public void ResetBoat()
         {
             for (int i = 0; i < _racers.Count; i++)
@@ -811,12 +879,14 @@ namespace SailSim
             if (KeyPressed(GameKey.Digit3, 2)) SwitchMode(GameMode.SplitScreen);
             if (KeyPressed(GameKey.B, 3) && mode == GameMode.VsBot)
                 SetBotDifficulty((BotDifficulty)(((int)botDifficulty + 1) % 3));
+            if (KeyPressed(KeyInput.IsHeld(GameKey.T) || KeyInput.IsPadHeld(PadButton.West), 5)) RestartWithNewConditions();
             if (KeyPressed(GameKey.N, 4) && map == MapKind.Generated) NextGeneratedMap();
         }
 
-        bool KeyPressed(GameKey key, int slot)
+        bool KeyPressed(GameKey key, int slot) { return KeyPressed(KeyInput.IsHeld(key), slot); }
+
+        bool KeyPressed(bool held, int slot)
         {
-            bool held = KeyInput.IsHeld(key);
             bool pressed = held && !_keyWasHeld[slot];
             _keyWasHeld[slot] = held;
             return pressed;
@@ -899,7 +969,7 @@ namespace SailSim
                 }
                 else
                 {
-                    text = "A/D rudder · W/S sail out/in · R restart · RMB orbit · scroll zoom · H HUD · Esc settings, maps · " + modes;
+                    text = "A/D rudder · W/S sail out/in · R restart · T new conditions · RMB orbit · scroll zoom · H HUD · Esc settings, maps · " + modes;
                     if (mode == GameMode.VsBot) text += " · B bot: " + botDifficulty;
                     if (map == MapKind.Generated) text += " · N next map (seed " + mapSeed + ")";
                 }
@@ -998,6 +1068,7 @@ namespace SailSim
             {
                 string json = File.ReadAllText(path);
                 Environment.ApplyJson(json);
+                _configSetConditions = json.Contains("\"wind\"") || json.Contains("\"waves\"");
                 // "map" and "islands" are optional; JsonUtility cannot tell a missing key from defaults.
                 bool hasMap = json.Contains("\"map\"");
                 if (hasMap)

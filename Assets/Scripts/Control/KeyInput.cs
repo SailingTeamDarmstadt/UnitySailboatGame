@@ -3,7 +3,7 @@ namespace SailSim
     /// <summary>Keys the game reads, independent of the active input backend.</summary>
     public enum GameKey
     {
-        A, D, W, S, R, H, B, N,
+        A, D, W, S, R, H, B, N, T,
         Left, Right, Up, Down,
         Digit1, Digit2, Digit3,
         Escape
@@ -14,7 +14,8 @@ namespace SailSim
     {
         Start,    // Menu / ☰: pause and settings, like Esc
         Select,   // View / ⧉: hide the HUD, like H
-        North     // Y: restart, like R
+        North,    // Y: restart, like R
+        West      // X: restart in new random conditions, like T
     }
 
     /// <summary>One player's gamepad, as boat inputs.</summary>
@@ -46,6 +47,7 @@ namespace SailSim
                 case GameKey.H: return kb.hKey.isPressed;
                 case GameKey.B: return kb.bKey.isPressed;
                 case GameKey.N: return kb.nKey.isPressed;
+                case GameKey.T: return kb.tKey.isPressed;
                 case GameKey.Left: return kb.leftArrowKey.isPressed;
                 case GameKey.Right: return kb.rightArrowKey.isPressed;
                 case GameKey.Up: return kb.upArrowKey.isPressed;
@@ -70,6 +72,7 @@ namespace SailSim
                 case GameKey.H: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.H);
                 case GameKey.B: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.B);
                 case GameKey.N: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.N);
+                case GameKey.T: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.T);
                 case GameKey.Left: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.LeftArrow);
                 case GameKey.Right: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.RightArrow);
                 case GameKey.Up: return UnityEngine.Input.GetKey(UnityEngine.KeyCode.UpArrow);
@@ -99,6 +102,7 @@ namespace SailSim
                     case PadButton.Start: if (pad.startButton.isPressed) return true; break;
                     case PadButton.Select: if (pad.selectButton.isPressed) return true; break;
                     case PadButton.North: if (pad.buttonNorth.isPressed) return true; break;
+                    case PadButton.West: if (pad.buttonWest.isPressed) return true; break;
                 }
             }
 #endif

@@ -18,7 +18,8 @@ there are no prefabs or materials to maintain.
 | --- | --- |
 | A / D or ← / → | Rudder port / starboard |
 | W / S or ↑ / ↓ | Ease the sail out (open) / haul it in (close) |
-| R | Reset all boats and restart the race countdown |
+| R | Reset all boats and restart the race countdown, in the same conditions |
+| T | The same, in newly drawn random conditions (light, wind, waves) |
 | Right mouse drag, scroll | Orbit / zoom camera (split screen: the view under the pointer) |
 | H | Hide HUD |
 | Esc | Pause; settings for wind, waves, game mode and bot level |
@@ -26,7 +27,7 @@ there are no prefabs or materials to maintain.
 | B | Bot level: Easy → Normal → Hard (vs-bot mode) |
 
 In split screen, player 1 (left view, white boat) uses **WASD** and player 2 (right view,
-red boat) uses the **arrow keys**; R restarts for both.
+red boat) uses the **arrow keys**; R and T restart for both.
 
 ### Gamepad
 
@@ -36,6 +37,7 @@ red boat) uses the **arrow keys**; R restarts for both.
 | LT / d-pad ↑ | Ease the sail out (faster the harder you pull) |
 | RT / d-pad ↓ | Haul the sail in |
 | Y | Restart |
+| X | Restart in new random conditions |
 | View | Hide HUD |
 | Menu | Pause / settings (the menu itself is used with the mouse) |
 
@@ -152,6 +154,13 @@ grep '^BOTTEST' bot.log
 ## Wind and waves
 
 - **In game:** press Esc (pauses the game) and use the sliders.
+- **Random conditions** (on by default, Esc menu): the game starts in light and weather of its own draw,
+  wind (6-10 m/s, within 15° of the direction the map is laid for), gusts and waves (0.2-0.9 m, higher in
+  more wind). The HUD shows them. R restarts in the same conditions, T draws new ones, and so does changing map or
+  mode. Best times are neither shown nor saved, and switching it off brings the map's own
+  conditions back. It starts off in batch mode (checks, recordings) and when the config file sets wind, waves or
+  appearance. `-sailsim-random-conditions [seed]` turns it on there too (with a seed the draws repeat),
+  `-sailsim-random-conditions off` turns it off. Protocol sessions ignore it. See `RaceConditions`.
 - **Inspector:** `Environment` object → `EnvironmentManager` → `wind` / `waves`.
 - **File:** `SailSimConfig.json` next to `Assets/` (or `-sailsim-config <path>`
   on the command line), same shape as `EnvironmentManager.ToJson()`:
@@ -252,7 +261,7 @@ it is turned to face along its longest axis and scaled to 12 m.
 The map uses the **arcade boat** (`BoatTuning.Arcade`: more sail, less wave drag,
 lower centre of mass, bigger rudder): about 9–11 kn reaching and 7–8 kn running,
 against 4–4.5 kn for the realistic boat. The built-in autopilot finishes in about
-2:58; your best hand-sailed time per map is saved and shown in the HUD. R restarts.
+2:58; your best hand-sailed time per map is saved and shown in the HUD (with random conditions off). R restarts.
 
 The HUD shows the countdown, the race clock, the next mark (with a pointer in the
 3D view) and the course on the minimap. A yellow dashed arrow on the water round every mark shows which

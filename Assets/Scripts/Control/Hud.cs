@@ -694,7 +694,7 @@ namespace SailSim
 
             GUI.color = new Color(1f, 1f, 1f, 0.85f);
             GUI.Label(new Rect(box.x + pad, ky + keysH + 6f, w - 2f * pad, keyRowH),
-                "Esc settings · R restart · H HUD · 1 / 2 / 3 mode", centredStyle);
+                "Esc menu · R restart · T new weather · H HUD", centredStyle);
             GUI.color = Color.white;
         }
 
@@ -737,7 +737,9 @@ namespace SailSim
             string leg = !e.Started ? "Pre-start" : e.Finished ? "Course complete" : "Leg " + e.NextWaypoint + " / " + legs;
             if (e.MarkTouches > 0) leg += "   ·   mark touches: " + e.MarkTouches;
             float best = RaceManager.GetBestTime(race.Map.name);
-            if (!float.IsNaN(best)) leg += "   ·   best " + RaceManager.FormatClock(best);
+            RaceConditions cond = GameBootstrap.Instance != null ? GameBootstrap.Instance.Conditions : null;
+            if (cond != null) leg += "   ·   " + cond.Now(EnvironmentManager.Instance);      // no best time: such races do not count for it
+            else if (!float.IsNaN(best)) leg += "   ·   best " + RaceManager.FormatClock(best);
             GUI.Label(new Rect(lx, ly, iw, RowH), leg, labelStyle); ly += RowH;
 
             string instr = race.Instruction(e);
@@ -818,7 +820,7 @@ namespace SailSim
                 text = RaceManager.FormatClock(e.FinishTime);
                 GameBootstrap boot = GameBootstrap.Instance;
                 bool record = racer != null ? racer.FinishWasRecord : boot != null && boot.LastFinishWasRecord;
-                sub = record ? "NEW BEST TIME!  ·  R to race again" : "Finished  ·  R to race again";
+                sub = record ? "NEW BEST TIME!  ·  R to race again  ·  T new conditions" : "Finished  ·  R to race again  ·  T new conditions";
                 col = record ? new Color(1f, 0.85f, 0.2f) : Color.white;
                 if (race.Entrants.Count > 1)
                 {
@@ -827,7 +829,7 @@ namespace SailSim
                     if (place == 1)
                     {
                         sub = (racer != null && racer.Input != null && racer.Input.keys != KeyScheme.Both ? e.Name + " wins!" : "You win!")
-                              + (record ? "  ·  NEW BEST TIME!" : "") + "  ·  R to race again";
+                              + (record ? "  ·  NEW BEST TIME!" : "") + "  ·  R to race again  ·  T new conditions";
                         col = new Color(1f, 0.85f, 0.2f);
                     }
                 }
