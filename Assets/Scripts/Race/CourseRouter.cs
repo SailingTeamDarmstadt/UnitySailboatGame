@@ -68,6 +68,14 @@ namespace SailSim
             foreach (FloatingMark m in race.Marks)
                 if (m != null) circles.Add(new Vector4(m.anchor.x, m.anchor.y, m.kind == MarkKind.CommitteeBoat ? 8f : 4.5f, 3f));
 
+            // piers, ships, bridge piers, fish pens, ...: their solid parts, each grown by a boat's half length
+            var solid = new List<LandmarkPart>();
+            if (race.Map.landmarks != null)
+                foreach (LandmarkSpec s in race.Map.landmarks)
+                    if (s != null)
+                        foreach (LandmarkPart lp in s.parts)
+                            if (lp.solid || lp.keepClear) solid.Add(new LandmarkPart(0, lp.Position, 0f, lp.heading, lp.length + 8f, lp.width + 8f, 0f, true, lp.round));
+
             for (int j = 0; j < _h; j++)
                 for (int i = 0; i < _w; i++)
                 {
@@ -79,6 +87,9 @@ namespace SailSim
                         if (depth < _shallow) { _blocked[k] = true; continue; }
                         if (depth < _shallow + 2f) _extra[k] += 0.5f;
                     }
+                    foreach (LandmarkPart lp in solid)
+                        if (LandmarkBuilder.Inside(lp, p.x, p.y)) { _blocked[k] = true; break; }
+                    if (_blocked[k]) continue;
                     foreach (Vector4 c in circles)
                     {
                         float d = (p - new Vector2(c.x, c.y)).magnitude;

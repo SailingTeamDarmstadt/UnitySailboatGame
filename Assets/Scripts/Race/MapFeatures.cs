@@ -18,7 +18,7 @@ namespace SailSim
         /// <summary>snake_case: lake, arm, bay, cove, inlet, headland, peninsula, coast, river, river_bend, side_arm,
         /// island, islet, rock, rocks, island_chain, island_group, sandbar, groyne_field, narrows, channel.</summary>
         public string kind;
-        /// <summary>Words for instructions, unique on the map ("the long rocky island north-east of the start").</summary>
+        /// <summary>Words for instructions, unique on the map ("the long rocky island in the north-east").</summary>
         public string description = "";
         /// <summary>The short name without the place ("long rocky island"), for paraphrases.</summary>
         public string name = "";

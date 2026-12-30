@@ -42,6 +42,7 @@ namespace SailSim
         public float height;
         public bool solid;         // an obstacle in the water (collider, loaded.land, footprint)
         public bool round;         // the footprint is a circle of diameter width
+        public bool keepClear;     // not solid itself (no collider, no footprint), but no way through: the generator, the bot's router and loaded.land treat it as blocked (a marina's berths)
 
         public LandmarkPart() { }
 
@@ -131,7 +132,16 @@ namespace SailSim
                 {
                     if (l == null || l.parts == null) continue;
                     foreach (LandmarkPart p in l.parts)
-                        list.Add(new Vector3(p.x, p.z, 0.5f * Mathf.Sqrt(p.length * p.length + p.width * p.width) + 2.5f));
+                    {
+                        // a long part (a bridge's deck and ramps): circles along it, not one round it all
+                        int n = p.round ? 1 : Mathf.Max(1, Mathf.FloorToInt(p.length / Mathf.Max(12f, 1.5f * p.width)));
+                        float len = p.round ? p.length : p.length / n;
+                        for (int i = 0; i < n; i++)
+                        {
+                            Vector2 c = p.Position + MapGenerator.Dir(p.heading) * ((i + 0.5f - 0.5f * n) * len);
+                            list.Add(new Vector3(c.x, c.y, 0.5f * Mathf.Sqrt(len * len + p.width * p.width) + 2.5f));
+                        }
+                    }
                 }
             return list.ToArray();
         }
@@ -192,7 +202,7 @@ namespace SailSim
             return Mathf.Abs(Vector2.Dot(d, a)) <= 0.5f * p.length && Mathf.Abs(Vector2.Dot(d, MapGenerator.RightOf(a))) <= 0.5f * p.width;
         }
 
-        /// <summary>True where a landmark's solid parts stand in the water at (x, z) (loaded.land marks those cells).</summary>
+        /// <summary>True where a landmark's solid parts stand in the water at (x, z), or in a marina's berths (loaded.land marks those cells).</summary>
         public static bool Solid(RaceMapDefinition map, float x, float z)
         {
             if (map == null || map.landmarks == null) return false;
@@ -202,7 +212,7 @@ namespace SailSim
                 float dx = x - s.x, dz = z - s.z;
                 if (dx * dx + dz * dz > (s.radius + 2f) * (s.radius + 2f)) continue;
                 foreach (LandmarkPart p in s.parts)
-                    if (p.solid && Inside(p, x, z)) return true;
+                    if ((p.solid || p.keepClear) && Inside(p, x, z)) return true;
             }
             return false;
         }

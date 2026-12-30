@@ -146,7 +146,8 @@ height is the highest of the land and the islands, and the land is built as LOD 
 RaceMapDefinition   // islands + MarkSpec[] + CourseWaypoint[] + start slots; RaceMaps.Archipelago()
 MapGenerator        // Generate(seed, MapGenParams) -> RaceMapDefinition (deterministic), Check(map), Instruction(map);
                     // uses IslandManager.Field (the island terrain without building it) to test depths;
-                    // MapGenParams.setting: open water, lake, river or coast (RaceMapDefinition.land)
+                    // MapGenParams.setting: open water, lake, river or coast (RaceMapDefinition.land);
+                    // a square map area (areaSize) without a course: tasks come later (inline scenarios)
 RaceManager         // singleton: Build(map), Register(boat, name) -> RaceEntrant, Restart(),
                     // RaceClock (s since gun, < 0 before), WaypointPoint(i), events WaypointPassed / EntrantFinished
 RaceEntrant         // NextWaypoint, Started, Ocs, Finished, PassTimes[], MarkTouches
@@ -156,13 +157,11 @@ BuoyLook, BuoyBuilder  // a buoy's shape, paint, topmark, size, number, weatheri
 LandmarkSpec, LandmarkBuilder  // RaceMapDefinition.landmarks: lighthouses, piers, fish farms, ...; Build,
                     // ProtocolJson (loaded.landmarks), Solid (loaded.land), TreeClearings (IslandManager.treeClear);
                     // models in LandmarkModels.cs, one vertex coloured mesh each (LandmarkMeshes.cs)
-MapGenerator.NavMarks / .Landmarks  // PlaceNavMarks / PlaceLandmarks, each on a random stream of its own; then KeepSailable
-                    // runs the public Check (landmarks' solid parts included; its grid on a fixed 4 m lattice, cell depths
-                    // kept between calls): without added buoys first (a shoal or landmark in the way goes, each tried alone),
-                    // then the buoys back less the third nearest the legs at a time. The generator's own grid lies
-                    // differently, so it can miss a gap a cell wide; PlaceShoals checks stricter (6 m) for that reason
+MapGenerator.NavMarks / .Landmarks  // PlaceNavMarks / PlaceLandmarks, each on a random stream of its own. Every solid
+                    // thing goes in through Builder.TryStamp, which refuses it if navigable water would be cut off
+                    // (Grid.FindWater: the largest connected stretch); Check runs the same test on the finished map
 MapGenerator.Shoals  // PlaceShoals (after landmarks, before nav marks): shoals = islands with IslandSpec.submerge,
-                    // with their marks (ids shoal-<n>-<k>); Check and KeepSailable treat them like islands
+                    // with their marks (ids shoal-<n>-<k>); Check treats them like islands
 MapFeatureSpec, MapFeatures  // RaceMapDefinition.features (MapGenerator.Features.cs, RecordFeatures: geometry
                     // only, no draws); ProtocolJson -> loaded.features
 GroundTruth         // (Sim/) segmentation, instance, depth and boxes for a camera (SailSimGT*.shaders; the water

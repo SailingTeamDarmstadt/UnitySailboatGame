@@ -65,7 +65,7 @@ namespace SailSim.Protocol
     {
         public const int MaxBoats = 8;
         public const float DefaultRoundingRadius = 250f;
-        public static readonly string[] Options = { "physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards", "generator", "appearance" };
+        public static readonly string[] Options = { "physics", "hazards", "wave_height", "wind_speed", "wind_direction", "boat_collisions", "randomise_hazards", "generator", "appearance" };
         /// <summary>The scenario name of <see cref="MapGenerator"/>'s maps (options.generator sets what it makes).</summary>
         public const string GeneratedName = "generated";
         public static readonly string[] Profiles = { "arcade", "realistic" };
@@ -79,6 +79,7 @@ namespace SailSim.Protocol
             {
                 case "sprint": return RaceMaps.Sprint();
                 case "archipelago": return RaceMaps.Archipelago();
+                case "harbour": return RaceMaps.Harbour();
             }
             return null;
         }
@@ -115,6 +116,21 @@ namespace SailSim.Protocol
                 if (h < 0 || h > 10) throw new ProtocolError("bad_request", "options.wave_height must be in [0, 10] m, got " + Fmt(h));
                 waveHeight = (float)h;
             }
+            float? windSpeed = null, windDirection = null;
+            if (options.ContainsKey("wind_speed"))
+            {
+                double v = Req.Number(options, "wind_speed", "options.wind_speed");
+                if (v < 0 || v > 25) throw new ProtocolError("bad_request", "options.wind_speed must be in [0, 25] m/s, got " + Fmt(v));
+                windSpeed = (float)v;
+            }
+            if (options.ContainsKey("wind_direction"))
+            {
+                double v = Req.Number(options, "wind_direction", "options.wind_direction");
+                if (v < 0 || v > 360) throw new ProtocolError("bad_request", "options.wind_direction must be in [0, 360], got " + Fmt(v));
+                windDirection = (float)(v % 360.0);
+            }
+            if ((windSpeed.HasValue || windDirection.HasValue) && !(scenario is string))
+                throw new ProtocolError("bad_request", "options.wind_speed and wind_direction are for named scenarios; an inline scenario has its own wind");
             bool collisions = options.ContainsKey("boat_collisions") ? Req.Bool(options, "boat_collisions", "options.boat_collisions") : true;
             plan.randomiseHazards = options.ContainsKey("randomise_hazards") && Req.Bool(options, "randomise_hazards", "options.randomise_hazards");
             Dictionary<string, object> generator = Req.Has(options, "generator") ? Req.Object(options, "generator", "options.generator") : null;
@@ -177,7 +193,7 @@ namespace SailSim.Protocol
                 InlineScenario sc = s;
                 if (onGenerated)
                 {
-                    // a generated world (islands, its hazards unless hazards: false) under the scenario's own course and buoys;
+                    // a generated map under the scenario's own course and buoys;
                     // the world follows the load's seed unless options.generator.seed fixes it
                     int worldSeed = generator != null && Req.Has(generator, "seed") ? (int)Req.OptInt(generator, "seed", 0) : seed;
                     if (worldSeed < 0) throw new ProtocolError("bad_request", "options.generator.seed must be >= 0");
@@ -227,6 +243,8 @@ namespace SailSim.Protocol
             plan.profile = physics ?? (setup.map.tuning != null ? "arcade" : "realistic");
             setup.waves = new WaveSettings();
             if (waveHeight.HasValue) setup.waves.height = waveHeight.Value;
+            if (windSpeed.HasValue) setup.wind.speed = windSpeed.Value;
+            if (windDirection.HasValue) setup.wind.directionDeg = windDirection.Value;
             setup.boatCollisions = collisions;
             setup.appearance = appearance;
             bool hasCourse = setup.map.course.Length > 0;
@@ -318,7 +336,7 @@ namespace SailSim.Protocol
                 .Add("marks", marks);
         }
 
-        static readonly string[] GeneratorKeys = { "seed", "setting", "template", "size", "islands", "variety", "looks", "hazards", "current", "nav_marks", "landmarks", "shoals", "min_wind", "max_wind" };
+        static readonly string[] GeneratorKeys = { "seed", "setting", "area_size", "islands", "landmarks", "shoals", "nav_marks", "current" };
 
         /// <summary>options.generator: what MapGenerator makes (its seed is read by the caller).</summary>
         static MapGenParams GeneratorParams(Dictionary<string, object> g)
@@ -328,14 +346,6 @@ namespace SailSim.Protocol
             foreach (string key in g.Keys)
                 if (Array.IndexOf(GeneratorKeys, key) < 0)
                     throw new ProtocolError("unsupported", "unknown options.generator field '" + key + "' (known: " + string.Join(", ", GeneratorKeys) + ")");
-            if (Req.Has(g, "template"))
-            {
-                string t = Req.String(g, "template", "options.generator.template");
-                CourseTemplate ct;
-                if (!MapGenParams.TryParseTemplate(t, out ct))
-                    throw new ProtocolError("bad_request", "options.generator.template must be any, windward_leeward, triangle, slalom or random, got '" + t + "'");
-                p.template = ct;
-            }
             if (Req.Has(g, "setting"))
             {
                 string t = Req.String(g, "setting", "options.generator.setting");
@@ -344,18 +354,12 @@ namespace SailSim.Protocol
                     throw new ProtocolError("bad_request", "options.generator.setting must be open, lake, river, coast or any, got '" + t + "'");
                 p.setting = st;
             }
-            p.size = GenNumber(g, "size", 0.4, 2.5, p.size);
+            p.areaSize = GenNumber(g, "area_size", MapGenParams.MinArea, MapGenParams.MaxArea, p.areaSize);
             p.islands = GenNumber(g, "islands", 0, 1, p.islands);
-            p.variety = GenNumber(g, "variety", 0, 1, p.variety);
-            p.looks = GenNumber(g, "looks", 0, 1, p.looks);
-            p.hazards = GenNumber(g, "hazards", 0, 1, p.hazards);
-            p.current = GenNumber(g, "current", 0, 2, p.current);
-            p.navMarks = GenNumber(g, "nav_marks", 0, 1, p.navMarks);
             p.landmarks = GenNumber(g, "landmarks", 0, 1, p.landmarks);
             p.shoals = GenNumber(g, "shoals", 0, 1, p.shoals);
-            p.minWind = GenNumber(g, "min_wind", 2, 16, p.minWind);
-            p.maxWind = GenNumber(g, "max_wind", 2, 16, p.maxWind);
-            if (p.maxWind < p.minWind) throw new ProtocolError("bad_request", "options.generator: max_wind < min_wind");
+            p.navMarks = GenNumber(g, "nav_marks", 0, 1, p.navMarks);
+            p.current = GenNumber(g, "current", 0, 2, p.current);
             return p;
         }
 
@@ -407,14 +411,19 @@ namespace SailSim.Protocol
         }
 
         /// <summary>The colour name a mark is reported in: its paint (the first band of a banded buoy).</summary>
-        static string MarkColor(MarkSpec m)
+        /// <summary>The first paint colour as the spec has it: one of its colour names, else [r, g, b].</summary>
+        static object MarkColor(MarkSpec m)
         {
             if (m.kind == MarkKind.CommitteeBoat) return "white";
             BuoyLook l = BuoyLook.Of(m);
             if (l == null || l.colors.Length == 0) return "orange";
             // the classic danger mark has always been reported as black
-            return l.colors[0];
+            if (Array.IndexOf(SpecColors, l.colors[0]) >= 0) return l.colors[0];
+            UnityEngine.Color c = BuoyLook.Paint(l.colors[0]);
+            return new List<object> { Math.Round(c.r, 2), Math.Round(c.g, 2), Math.Round(c.b, 2) };
         }
+
+        static readonly string[] SpecColors = { "orange", "red", "green", "yellow", "blue", "white", "black" };
 
         static readonly string[] KindNames =
         {

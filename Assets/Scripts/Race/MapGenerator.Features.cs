@@ -31,9 +31,9 @@ namespace SailSim
             sealed class Feat
             {
                 public MapFeatureSpec s;
-                public string place;          // "north-east of the start", "downstream of the start", "" (needs none)
-                public float dist;            // for ordinals: from the start (or along the river)
-                public bool river;            // ordinals "first, second" along the river rather than "nearest"
+                public string place;          // "in the north-east", "to the north, far off", "going downstream"
+                public float dist;            // for ordinals: from the north southwards (or down the river)
+                public bool river;            // ordinals "first, second" along the river rather than "northernmost"
                 public bool fixedText;        // description already final
                 public List<Vector2> ring;    // outline (for passages)
                 public float length;
@@ -41,8 +41,6 @@ namespace SailSim
             }
 
             List<Feat> _feats;
-            Vector2 _fStart;
-            int _rStart;                       // river: the centre-line index nearest the start
 
             /// <summary>
             /// The natural places of the map, named for instructions (RaceMapDefinition.features): the lake, its arms and
@@ -55,7 +53,6 @@ namespace SailSim
                 try
                 {
                     _feats = new List<Feat>();
-                    _fStart = _plan.points[0];
                     if (_setting == MapSetting.River) RiverFeatures();
                     else if (_setting == MapSetting.Lake) LakeFeatures();
                     else if (_setting == MapSetting.Coast) CoastFeatures();
@@ -95,7 +92,7 @@ namespace SailSim
             {
                 var s = new MapFeatureSpec { kind = kind, name = name, x = Mathf.Round(at.x * 10f) * 0.1f, z = Mathf.Round(at.y * 10f) * 0.1f };
                 if (outline != null) s.outline = RoundPts(outline);
-                var f = new Feat { s = s, place = Place(at), dist = (at - _fStart).magnitude };
+                var f = new Feat { s = s, place = Place(at), dist = -at.y };
                 _feats.Add(f);
                 return f;
             }
@@ -107,19 +104,19 @@ namespace SailSim
                 return r;
             }
 
+            /// <summary>Where a place lies in the map area (no start or course to refer to: those come with the task).</summary>
             string Place(Vector2 p)
             {
-                Vector2 d = p - _fStart;
-                if (d.magnitude < 80f) return "by the start";
-                return Compass(Bearing(d)) + " of the start";
+                if (AreaDistance(p) > 0f) return "off to the " + Compass(Bearing(p));
+                return p.magnitude < 0.25f * _half ? "in the middle" : "in the " + Compass(Bearing(p));
             }
 
             static string Ordinal(int i, bool along)
             {
                 string[] o = { "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth" };
                 if (along) return i < o.Length ? o[i] : (i + 1) + "th";
-                if (i == 0) return "nearest";
-                return (i < o.Length ? o[i] : (i + 1) + "th") + " nearest";
+                if (i == 0) return "northernmost";
+                return (i < o.Length ? o[i] : (i + 1) + "th") + " northernmost";
             }
 
             /// <summary>Descriptions: "the {name}" when it is the only one so named, else with its place, else with an ordinal.</summary>
@@ -159,7 +156,7 @@ namespace SailSim
             }
 
             /// <summary>The islands of a chain or crescent by where they lie in it: "the eastern island of the chain of islands
-            /// north of the start" (an ordinal when two lie the same way).</summary>
+            /// in the north" (an ordinal when two lie the same way).</summary>
             void DescribeMembers()
             {
                 var byGroup = new Dictionary<Feat, List<Feat>>();
@@ -192,7 +189,7 @@ namespace SailSim
                         if (!unique && words == four) continue;
                         if (!unique)
                         {
-                            // two lie the same way: by how near the start they are
+                            // two lie the same way: from the north southwards
                             var order = new List<Feat>(kv.Value);
                             order.Sort((x, y) => x.dist.CompareTo(y.dist));
                             for (int k = 0; k < order.Count; k++)
@@ -279,10 +276,9 @@ namespace SailSim
             {
                 LandSpec l = _map.land;
                 if (l == null || _landField == null) return;
-                Rect course = PointBounds(_plan.points);
-                Rect box = Grow(course, 3000f);
+                Rect box = Grow(_area, 2000f);
                 float cell = CellFor(box, 25f, 60000);
-                List<MapFeatures.Piece> lake = MapFeatures.Pieces((x, z) => _landField.LandWater(x, z) > 0f, box, cell, 4, _fStart);
+                List<MapFeatures.Piece> lake = MapFeatures.Pieces((x, z) => _landField.LandWater(x, z) > 0f, box, cell, 4, _map.startSlots[0]);
                 if (lake.Count == 0) return;
                 MapFeatures.Piece w = lake[0];
                 float len, wid; Vector2 ax;
@@ -308,7 +304,7 @@ namespace SailSim
                 {
                     float mouth = (p.a - p.b).magnitude;
                     if (p.area < 6000f || mouth < 60f) continue;
-                    if (CourseDistance(p.deepest) > 1500f) continue;
+                    if (AreaDistance(p.deepest) > 300f) continue;
                     // the land round the tip: the shores either side of it back to where it is as wide as it is long
                     List<Vector2> wedge = TipWedge(p.ring, p.deepest, Mathf.Min(p.depth, 350f));
                     float baseW = wedge.Count >= 2 ? (wedge[0] - wedge[wedge.Count - 1]).magnitude : mouth;
@@ -431,10 +427,9 @@ namespace SailSim
                 Vector2 n = Dir(sea.landDeg), t = RightOf(n), o = sea.origin;
                 int count = sea.offsets.Length;
                 float half = 0.5f * (count - 1);
-                Rect course = PointBounds(_plan.points);
-                float bc = Vector2.Dot(course.center - o, t);
-                int k0 = Mathf.Max(0, Mathf.FloorToInt((bc - 2600f) / sea.spacing + half));
-                int k1 = Mathf.Min(count - 1, Mathf.CeilToInt((bc + 2600f) / sea.spacing + half));
+                float bc = -Vector2.Dot(o, t), side = _half + 800f;
+                int k0 = Mathf.Max(0, Mathf.FloorToInt((bc - side) / sea.spacing + half));
+                int k1 = Mathf.Min(count - 1, Mathf.CeilToInt((bc + side) / sea.spacing + half));
                 if (k1 - k0 < 10) return;
                 float[] off = sea.offsets;
                 Func<int, Vector2> S = k => o + t * ((k - half) * sea.spacing) + n * off[k];
@@ -448,7 +443,7 @@ namespace SailSim
                 land.Add(S(k0) + n * 900f);
                 Vector2 near = shore[0];
                 float nd = float.MaxValue;
-                foreach (Vector2 q in shore) { float d = CourseDistance(q); if (d < nd) { nd = d; near = q; } }
+                foreach (Vector2 q in shore) { float d = q.magnitude; if (d < nd) { nd = d; near = q; } }
                 Feat cf = AddFeat("coast", "coast", near, land);
                 cf.s.bearing = Mathf.Round(Mathf.Repeat(sea.landDeg, 360f));
                 cf.s.line = RoundPts(shoreS);
@@ -494,7 +489,7 @@ namespace SailSim
                     float prom = Mathf.Abs(cd.w);
                     if (cd.w < 0f)
                     {
-                        if (CourseDistance(S(k)) > 1800f) continue;
+                        if (AreaDistance(S(k)) > 300f) continue;
                         var ring = new List<Vector2>();
                         for (int j = a; j <= b; j++) ring.Add(S(j));
                         float reach = Mathf.Min(prom, 350f);
@@ -510,7 +505,7 @@ namespace SailSim
                         Vector2 ma = S(a), mb = S(b);
                         float mouth = (ma - mb).magnitude;
                         Vector2 head = S(k);
-                        if (CourseDistance(head) > 2000f && CourseDistance(Mid(ma, mb)) > 1500f) continue;
+                        if (AreaDistance(head) > 300f && AreaDistance(Mid(ma, mb)) > 100f) continue;
                         string name = mouth < 120f ? "cove" : mouth > 1500f ? "wide bay" : mouth > 600f ? "large bay" : "bay";
                         Feat f = AddFeat(mouth < 120f ? "cove" : "bay", name, MapFeatures.Centroid(ring), MapFeatures.Rdp(ring, 5f));
                         f.s.line = new[] { Round(ma), Round(mb) };
@@ -526,7 +521,7 @@ namespace SailSim
                 {
                     var mainField = new IslandManager.Field(new IslandSpec[0], _map.seabedDepth, LandWith(l, new LandBasin[0], l.channels, l.seas));
                     foreach (LandBasin bs in l.basins)
-                        if (CourseDistance(new Vector2(bs.x, bs.z)) < 2500f) ReachFeature(bs, mainField, "coast");
+                        if (AreaDistance(new Vector2(bs.x, bs.z)) < 300f) ReachFeature(bs, mainField, "coast");
                 }
             }
 
@@ -547,17 +542,14 @@ namespace SailSim
                 return best;
             }
 
-            /// <summary>"downstream of the start" / "upstream of the start" / "by the start", or by compass in still water.</summary>
+            /// <summary>By its order down the river ("the second bend going downstream"), or by where it lies in still water.</summary>
             void RiverPlace(Feat f, Vector2 p)
             {
-                f.river = true;
-                int i = NearestRiverIndex(p);
-                float along = (i - _rStart) * _rds;
-                f.dist = Mathf.Abs(along);
                 int sg = FlowSign;
-                if (Mathf.Abs(along) < 60f) { f.place = "by the start"; return; }
-                if (sg == 0) { f.place = Compass(Bearing(_rp[i] - _fStart)) + " of the start"; return; }
-                f.place = along * sg > 0f ? "downstream of the start" : "upstream of the start";
+                if (sg == 0) { f.place = Place(p); f.dist = -p.y; return; }
+                f.river = true;
+                f.place = "going downstream";
+                f.dist = NearestRiverIndex(p) * _rds * sg;
             }
 
             /// <summary>The bank a point is on (compass word of the direction from the river's centre to it).</summary>
@@ -572,10 +564,9 @@ namespace SailSim
             void RiverFeatures()
             {
                 if (_rp == null || _rp.Length < 10) return;
-                _rStart = NearestRiverIndex(_fStart);
                 int i0 = -1, i1 = -1;
                 for (int i = 0; i < _rp.Length; i++)
-                    if (CourseDistance(_rp[i]) <= 2500f) { if (i0 < 0) i0 = i; i1 = i; }
+                    if (AreaDistance(_rp[i]) <= 300f) { if (i0 < 0) i0 = i; i1 = i; }
                 if (i0 < 0 || i1 - i0 < 4) return;
                 int sg = FlowSign;
 
@@ -596,7 +587,7 @@ namespace SailSim
                 rr.Reverse();
                 banks.AddRange(rr);
                 string rname = _sceneName != null && _sceneName.Contains("meander") ? "meandering river" : "river";
-                Feat rf = AddFeat("river", rname, _rp[_rStart], banks);
+                Feat rf = AddFeat("river", rname, _rp[_rMid], banks);
                 rf.s.line = RoundPts(MapFeatures.Rdp(centre, 3f));
                 rf.s.width = Mathf.Round(2f * hwSum / (i1 - i0 + 1));
                 rf.s.length = Mathf.Round((i1 - i0) * _rds);
@@ -604,7 +595,7 @@ namespace SailSim
                 Vector2 e0 = _rp[i0], e1 = _rp[i1];
                 if (sg != 0)
                 {
-                    rf.s.bearing = Mathf.Round(Bearing(_rt[_rStart] * sg));
+                    rf.s.bearing = Mathf.Round(Bearing(_rt[_rMid] * sg));
                     rf.s.points = sg > 0 ? new[] { Round(e0), Round(e1) } : new[] { Round(e1), Round(e0) };
                 }
                 else rf.s.points = new[] { Round(e0), Round(e1) };
@@ -653,7 +644,7 @@ namespace SailSim
                     ring.AddRange(r2);
                     string dirWord = sg == 0 ? "" : (ang * sg > 0f ? "right" : "left");
                     float aa = Mathf.Abs(ang);
-                    // named by its order along the river ("the second bend downstream of the start"): left and right
+                    // named by its order along the river ("the second bend going downstream"): left and right
                     // swap for a boat going up, so they are in the fields (turn, inside_bank), not the words
                     Feat f = AddFeat("river_bend", "bend", _rp[i], ring);
                     RiverPlace(f, _rp[i]);
@@ -757,7 +748,7 @@ namespace SailSim
                     }
                     if (first) continue;
                     Vector2 bc = box.center;
-                    if (CourseDistance(bc) - 0.5f * Mathf.Max(box.width, box.height) > (role == Role.Frame || role == Role.Coast ? 3200f : 2500f)) continue;
+                    if (AreaDistance(bc) - 0.5f * Mathf.Max(box.width, box.height) > (role == Role.Frame || role == Role.Coast ? 1200f : 100f)) continue;
                     var field = new IslandManager.Field(specs.ToArray(), _map.seabedDepth);
                     float cell = CellFor(box, Mathf.Clamp(maxR / 12f, 0.8f, 10f), 40000);
                     List<MapFeatures.Piece> ps = MapFeatures.Pieces((x, z) => field.Height(x, z) > 0f, box, cell, 2);
@@ -770,12 +761,12 @@ namespace SailSim
                     if (role == Role.Groyne) { GroyneField(specs, ps); continue; }
                     if (role == Role.Coast)
                     {
-                        // a mainland beyond the course on open water: its shore and the bays between its pieces
+                        // a mainland on open water: its shore and the bays between its pieces
                         foreach (MapFeatures.Piece p in ps)
                         {
                             if (p.area < 20000f) continue;
                             Feat cf = AddFeat("coast", "mainland coast", p.centroid, p.outline);
-                            cf.s.bearing = Mathf.Round(Bearing(p.centroid - _fStart));
+                            cf.s.bearing = Mathf.Round(Bearing(p.centroid));
                             cf.s.line = RoundPts(p.outline);
                             NotePiece(p, cf, group, role);
                             foreach (MapFeatures.Pocket q in MapFeatures.Pockets(p.outline, 50f)) IslandBay(q, cf);
@@ -921,7 +912,7 @@ namespace SailSim
             {
                 float mouth = (q.a - q.b).magnitude;
                 if (q.area < 2500f || mouth < 40f || q.depth < 0.3f * mouth || q.depth < 35f) return;
-                if (CourseDistance(Mid(q.a, q.b)) > 2000f) return;
+                if (AreaDistance(Mid(q.a, q.b)) > 100f) return;
                 string kind = mouth < 90f ? "cove" : "bay";
                 Feat f = AddFeat(kind, kind + " of the " + of.s.name, MapFeatures.Centroid(q.ring), q.ring);
                 f.s.line = new[] { Round(q.a), Round(q.b) };
@@ -1038,7 +1029,7 @@ namespace SailSim
             // ------------------------------------------------------------ passages
 
             /// <summary>
-            /// Narrows: a passage of 12-140 m between two islands (or an island and the shore) near the course, as long as it
+            /// Narrows: a passage of 12-140 m between two islands (or an island and the shore) in the map area, as long as it
             /// is wide; "channel" for the passage of a channel pair. Named after its sides, so made once those are described.
             /// </summary>
             void PassageFeatures()
@@ -1049,7 +1040,7 @@ namespace SailSim
                 {
                     IslandPiece A = _pieces[a];
                     if (A.role == Role.Groyne || A.role == Role.Sandbar || A.area < 200f) continue;
-                    if (CourseDistance(A.c) > 1500f) continue;
+                    if (AreaDistance(A.c) > 300f) continue;
                     for (int b = a + 1; b < _pieces.Count; b++)
                     {
                         IslandPiece B = _pieces[b];
@@ -1060,13 +1051,13 @@ namespace SailSim
                         float gap = MapFeatures.Gap(A.ring, B.ring, out pa, out pb);
                         if (gap < 12f || gap > 140f) continue;
                         Vector2 mid = Mid(pa, pb);
-                        if (!OpenWater(pa, pb)) continue;
+                        if (AreaDistance(mid) > 0f || !OpenWater(pa, pb)) continue;
                         Vector2 across = (pb - pa).normalized, along = new Vector2(-across.y, across.x);
                         float lo, hi;
                         if (!Overlap(A.ring, B.ring, along, mid, out lo, out hi) || hi - lo < 0.8f * gap) continue;
                         IslandPiece AA = A, BB = B;
                         float g = gap;
-                        cand.Add(new KeyValuePair<float, Action>(CourseDistance(mid), () =>
+                        cand.Add(new KeyValuePair<float, Action>(mid.magnitude, () =>
                         {
                             bool channel = AA.group == BB.group && AA.role == Role.Channel;
                             Vector2 e0 = mid + along * lo, e1 = mid + along * hi;
@@ -1101,7 +1092,7 @@ namespace SailSim
                             if (grad.sqrMagnitude < 1e-6f) continue;
                             Vector2 toShore = -grad.normalized;
                             Vector2 mid = bp + toShore * (0.5f * best);
-                            if (!OpenWater(bp, bp + toShore * best)) continue;
+                            if (AreaDistance(mid) > 0f || !OpenWater(bp, bp + toShore * best)) continue;
                             Vector2 beyond = bp + toShore * (best + 4f);
                             if (_field != null && _field.Height(beyond.x, beyond.y) <= 0f) continue;
                             Vector2 along = new Vector2(-toShore.y, toShore.x);
@@ -1119,7 +1110,7 @@ namespace SailSim
                             IslandPiece AA = A;
                             float g = best;
                             string shore = _setting == MapSetting.River ? BankOf(mid + toShore * best) + " bank" : Compass(Bearing(toShore)) + " shore";
-                            cand.Add(new KeyValuePair<float, Action>(CourseDistance(mid), () =>
+                            cand.Add(new KeyValuePair<float, Action>(mid.magnitude, () =>
                             {
                                 Vector2 e0 = mid + along * lo, e1 = mid + along * hi;
                                 var ring = new List<Vector2> { e0 - toShore * 0.5f * g, e1 - toShore * 0.5f * g, e1 + toShore * 0.5f * g, e0 + toShore * 0.5f * g };
@@ -1139,7 +1130,7 @@ namespace SailSim
                 var names = new HashSet<string>();
                 foreach (Feat f in _feats) names.Add(f.s.description);
                 int nMade = 0;
-                for (int k = 0; k < cand.Count && nMade < 10; k++)
+                for (int k = 0; k < cand.Count && nMade < Mathf.Max(10f, 10f * _km2); k++)
                 {
                     int before = _feats.Count;
                     cand[k].Value();

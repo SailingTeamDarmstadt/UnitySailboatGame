@@ -3,7 +3,7 @@ using UnityEngine;
 namespace SailSim
 {
     /// <summary>Hand-made race areas.</summary>
-    public static class RaceMaps
+    public static partial class RaceMaps
     {
         /// <summary>
         /// "Island Sprint": a 2-3 minute point-to-point minigame course, wind 8 m/s from the north,

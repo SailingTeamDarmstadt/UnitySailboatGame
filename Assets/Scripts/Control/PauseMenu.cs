@@ -71,7 +71,7 @@ namespace SailSim
             float sh = Screen.height / scale;
 
             float w = 2f * ColW + 3f * Pad;
-            float h = 520f;
+            float h = 560f;
             Rect box = new Rect((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
             GUI.color = new Color(0.04f, 0.06f, 0.1f, 0.92f);
             GUI.DrawTexture(box, Texture2D.whiteTexture);
@@ -125,15 +125,21 @@ namespace SailSim
             if (boot == null) return;
             const float bh = 30f;
 
-            GUI.Label(new Rect(x, y, w, RowH), "Game mode", headerStyle); y += RowH + 4f;
             float bw = (w - 8f) / 3f;
+            GUI.Label(new Rect(x, y, w, RowH), "Map", headerStyle); y += RowH + 4f;
+            if (ModeButton(new Rect(x, y, bw, bh), "Harbour", boot.map == MapKind.Harbour)) boot.SwitchMap(MapKind.Harbour);
+            if (ModeButton(new Rect(x + bw + 4f, y, bw, bh), "Sprint", boot.map == MapKind.Sprint)) boot.SwitchMap(MapKind.Sprint);
+            if (ModeButton(new Rect(x + 2f * (bw + 4f), y, bw, bh), "Archipelago", boot.map == MapKind.Archipelago)) boot.SwitchMap(MapKind.Archipelago);
+            y += bh + 10f;
+
+            GUI.Label(new Rect(x, y, w, RowH), "Game mode", headerStyle); y += RowH + 4f;
             if (ModeButton(new Rect(x, y, bw, bh), "Solo", boot.mode == GameMode.Solo)) boot.SwitchMode(GameMode.Solo);
-            if (boot.RaceMap != null && ModeButton(new Rect(x + bw + 4f, y, bw, bh), "Vs bot", boot.mode == GameMode.VsBot))
+            if (boot.HasCourse && ModeButton(new Rect(x + bw + 4f, y, bw, bh), "Vs bot", boot.mode == GameMode.VsBot))
                 boot.SwitchMode(GameMode.VsBot);
             if (ModeButton(new Rect(x + 2f * (bw + 4f), y, bw, bh), "Split screen", boot.mode == GameMode.SplitScreen))
                 boot.SwitchMode(GameMode.SplitScreen);
             y += bh + 4f;
-            GUI.Label(new Rect(x, y, w, RowH), "Changing mode restarts and resets wind and waves.", smallStyle);
+            GUI.Label(new Rect(x, y, w, RowH), "Changing map or mode resets wind and waves.", smallStyle);
             y += RowH + 10f;
 
             if (boot.mode == GameMode.VsBot)

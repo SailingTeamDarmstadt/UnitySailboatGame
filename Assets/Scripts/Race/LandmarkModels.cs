@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SailSim
@@ -63,7 +64,7 @@ namespace SailSim
             Colliders(s, go.transform);
         }
 
-        /// <summary>Box and capsule colliders on the solid parts (static: they never move).</summary>
+        /// <summary>Box and capsule colliders on the solid parts, the hull's own outline for boats in a marina (static: they never move).</summary>
         static void Colliders(LandmarkSpec s, Transform t)
         {
             int i = 0;
@@ -75,7 +76,14 @@ namespace SailSim
                 float top = Mathf.Max(2.5f, p.y + 1f);
                 c.transform.localPosition = new Vector3(p.x - s.x, 0.5f * (top - 3f), p.z - s.z);
                 c.transform.localRotation = Quaternion.Euler(0f, p.heading, 0f);
-                if (p.round)
+                if (s.kind == LandmarkKind.Marina && p.type >= 2)
+                {
+                    float h = 0.5f * (top + 3f);
+                    var mc = c.AddComponent<MeshCollider>();
+                    mc.convex = true;
+                    mc.sharedMesh = Prism(SmallBoatDeck(p.length, SmallBoatBeam(p.length, p.type == 2)), -h, h);
+                }
+                else if (p.round)
                 {
                     var cc = c.AddComponent<CapsuleCollider>();
                     cc.radius = 0.5f * p.width;
@@ -363,18 +371,45 @@ namespace SailSim
             SmallBoat(k, L, sail, seed, salt, hull, cover, out beam);
         }
 
-        /// <summary>A small boat in the current frame, bow along +z, waterline at y 0: hull, deck, cabin; a mast, boom and
-        /// sail cover, or a motor boat's cabin and windscreen.</summary>
-        static void SmallBoat(MeshKit k, float L, bool sail, int seed, int salt, Color hull, Color cover, out float beam)
+        static float SmallBoatBeam(float L, bool sail) { return L * (sail ? 0.32f : 0.36f); }
+
+        /// <summary>The deck's outline (convex, clockwise from the bow; x to starboard, y forward).</summary>
+        static Vector2[] SmallBoatDeck(float L, float B)
         {
-            float B = L * (sail ? 0.32f : 0.36f), f = 0.07f * L + 0.35f;
-            beam = B;
-            var deck = new[]
+            return new[]
             {
                 new Vector2(0f, 0.5f * L), new Vector2(0.32f * B, 0.33f * L), new Vector2(0.5f * B, 0.08f * L), new Vector2(0.5f * B, -0.22f * L),
                 new Vector2(0.42f * B, -0.5f * L), new Vector2(-0.42f * B, -0.5f * L), new Vector2(-0.5f * B, -0.22f * L), new Vector2(-0.5f * B, 0.08f * L),
                 new Vector2(-0.32f * B, 0.33f * L),
             };
+        }
+
+        /// <summary>An upright prism over a convex outline (clockwise seen from above), for a collider.</summary>
+        static Mesh Prism(Vector2[] o, float y0, float y1)
+        {
+            int n = o.Length;
+            var v = new Vector3[2 * n];
+            var t = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                v[i] = new Vector3(o[i].x, y1, o[i].y);
+                v[n + i] = new Vector3(o[i].x, y0, o[i].y);
+                int j = (i + 1) % n;
+                t.AddRange(new[] { i, n + i, j, j, n + i, n + j });
+                if (i > 1) t.AddRange(new[] { 0, i - 1, i, n, n + i, n + i - 1 });
+            }
+            var m = new Mesh { name = "BoatCollider", vertices = v, triangles = t.ToArray() };
+            m.RecalculateBounds();
+            return m;
+        }
+
+        /// <summary>A small boat in the current frame, bow along +z, waterline at y 0: hull, deck, cabin; a mast, boom and
+        /// sail cover, or a motor boat's cabin and windscreen.</summary>
+        static void SmallBoat(MeshKit k, float L, bool sail, int seed, int salt, Color hull, Color cover, out float beam)
+        {
+            float B = SmallBoatBeam(L, sail), f = 0.07f * L + 0.35f;
+            beam = B;
+            Vector2[] deck = SmallBoatDeck(L, B);
             var bottom = new Vector2[deck.Length];
             for (int i = 0; i < deck.Length; i++) bottom[i] = new Vector2(deck[i].x * 0.5f, deck[i].y * 0.9f);
             Color deckCol = new Color(0.86f, 0.84f, 0.78f);

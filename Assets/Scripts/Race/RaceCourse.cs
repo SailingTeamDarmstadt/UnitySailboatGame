@@ -225,6 +225,11 @@ namespace SailSim
         public MapFeatureSpec[] features = new MapFeatureSpec[0];
         /// <summary>The generator's setting ("open", "lake", "river", "coast"), for the appearance (water colour, ...).</summary>
         public string setting = "open";
+        /// <summary>The look the game shows this map in (the config or command line wins); null = the default look. Sessions choose their own.</summary>
+        [NonSerialized] public AppearanceSpec appearance;
+        /// <summary>Side of a generated map's area, m (a square centred on the origin, MapGenParams.areaSize); 0 = none (hand-made maps).</summary>
+        public float areaSize = 0f;
+        public Rect Area { get { return new Rect(-0.5f * areaSize, -0.5f * areaSize, areaSize, areaSize); } }
 
         public Vector3 StartPosition(int slot)
         {

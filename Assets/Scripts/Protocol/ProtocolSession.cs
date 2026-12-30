@@ -313,6 +313,9 @@ namespace SailSim.Protocol
                 .Add("landmarks", LandmarkBuilder.ProtocolJson(boot.Race != null ? boot.Race.Map : null))
                 .Add("features", MapFeatures.ProtocolJson(boot.Race != null ? boot.Race.Map : null))
                 .Add("land", LandGrid(boot));
+            // a generated map's area: the square its things are in and tasks belong in
+            if (boot.RaceMap != null && boot.RaceMap.areaSize > 0f)
+                loadedMsg.Add("area", new JsonObject().Add("east", boot.RaceMap.Area.xMin).Add("north", boot.RaceMap.Area.yMin).Add("size", boot.RaceMap.areaSize));
             object look = Appearance.ProtocolJson();
             if (look != null) loadedMsg.Add("appearance", look);
             if (_plan.instruction != null) loadedMsg.Add("instruction", _plan.instruction);   // absent for inline scenarios
@@ -346,7 +349,7 @@ namespace SailSim.Protocol
         static double Round2(float v) { return Math.Round(v, 2); }
 
         const float LandCell = 4f;          // m per grid cell
-        const float LandMargin = 200f;      // m of grid round the course (or round the start)
+        const float LandMargin = 200f;      // m of grid round the course (or round the start); generated maps: their area
         const float LandDepth = 3f;         // m: shallower is marked, CourseAutopilot.ShallowDepth on flat water
 
         /// <summary>loaded.land: which cells round the course are land or too shallow to sail, sampled at
@@ -363,10 +366,12 @@ namespace SailSim.Protocol
                 Vector3 p = boot.Racers.Count > 0 ? boot.Racers[0].Boat.transform.position : Vector3.zero;
                 r = new Rect(p.x, p.z, 0f, 0f);
             }
-            float e0 = Mathf.Floor((r.xMin - LandMargin) / LandCell) * LandCell;
-            float n0 = Mathf.Floor((r.yMin - LandMargin) / LandCell) * LandCell;
-            int cols = Mathf.CeilToInt((r.xMax + LandMargin - e0) / LandCell);
-            int rows = Mathf.CeilToInt((r.yMax + LandMargin - n0) / LandCell);
+            // a generated map: its area and no more, so all water on the grid is water a task may use
+            float margin = boot.RaceMap != null && boot.RaceMap.areaSize > 0f ? 0f : LandMargin;
+            float e0 = Mathf.Floor((r.xMin - margin) / LandCell) * LandCell;
+            float n0 = Mathf.Floor((r.yMin - margin) / LandCell) * LandCell;
+            int cols = Mathf.CeilToInt((r.xMax + margin - e0) / LandCell);
+            int rows = Mathf.CeilToInt((r.yMax + margin - n0) / LandCell);
             var mask = new List<object>(rows);
             var sb = new System.Text.StringBuilder(cols);
             RaceMapDefinition map = boot.Race != null ? boot.Race.Map : null;

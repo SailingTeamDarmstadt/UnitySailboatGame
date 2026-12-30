@@ -167,7 +167,38 @@ grep '^BOTTEST' bot.log
 
 Directions are compass "from" directions (0 = north = +Z, 90 = east = +X).
 
-## Race minigame: Island Sprint (default map)
+## Race minigame: Harbour Run (default map)
+
+A 3 minute point-to-point course (`RaceMaps.Harbour`, about 730 m) from the open sea into a harbour
+town, with the 8 m/s northerly wind the map sets and a clear evening light of its own. Every leg is a
+reach or a run, with a gybe at each mark. It is the map the browser build and the GitHub page start with.
+
+1. **Start** heading west: a short beam reach through lost cargo under the stern of a container ship at
+   anchor to **Mark 1** off the fish farm, leave it to **port**. The power-up close to the ship lies in
+   her wind shadow.
+2. SE through the Gannet Stacks to **Mark 2**, leave to **starboard**. The stacks are a maze: rocks from the
+   north and the south overlap, so the way bends SE, ENE and SE again, and nothing marks the gaps.
+   Going round the south of them is possible but longer.
+3. Broad reach SW along the Kittiwake Cliffs, the steep side of Kirkholm, to **Mark 3**, leave to **port**.
+   The Anvil, a reef just under water, lies on the other side (south cardinal: pass south of it), then a
+   tall sea stack; a power-up floats close under the cliffs.
+   A whale surfaces right before the mark, and a second reef, The Cobbler, lies outside the turn (east
+   cardinal: pass east of it), so do not round wide.
+4. Short broad reach SE through the barrels and under the bridge to Kirkholm, past a whirlpool, to the
+   **finish line** off the town.
+
+Kirkholm is a tilted island (`IslandSpec.scarp`): cliffs to the right of its `axisDeg`, and from the
+crest the land falls gently to a beach on the left.
+
+Whales, motorboats, gusts and calms work as on Island Sprint (below). The autopilot takes about
+3:35 / 3:05 / 2:55 (Easy / Normal / Hard). The coast is a `LandSpec`, the islands use the generator's
+looks, and the landmarks (ship, bridge, lighthouses, marina, houses, fish farm, wind farm) find their
+shores and ground heights on the terrain, so they follow when the coast is moved. The light is
+`RaceMapDefinition.appearance`; the config's `"appearance"` or `-sailsim-appearance-seed` wins over it.
+
+The Esc menu switches between Harbour Run, Island Sprint and Archipelago.
+
+## Race minigame: Island Sprint
 
 A 2–3 minute point-to-point course (`RaceMaps.Sprint`, ~650 m), laid for the
 8 m/s northerly wind the map sets. No beating: every leg is a reach or a run and
@@ -233,7 +264,7 @@ the map has three start slots. `CourseAutopilot` is an `IBoatControlSource` that
 course and can drive opponent boats. Agents get the race state in
 `BoatObservation` (`nextWaypoint`, `nextWaypointBearingDeg`, `raceClock`, ...).
 
-Other maps: `archipelago` (a ~28 min triangle course with a long beat, realistic
+Other maps: `harbour` (the default, above), `archipelago` (a ~28 min triangle course with a long beat, realistic
 boat) and `random` (the free-sailing random islands). Choose with
 `GameBootstrap.map`, `"map": "..."` in the config file, or `-sailsim-map <name>` on
 the command line. A `wind` block in the config file overrides the map's wind.
@@ -256,37 +287,33 @@ grep '^SPEED' speed.log
 
 ## Generated maps
 
-`MapGenerator.Generate(seed, params)` (`Assets/Scripts/Race/MapGenerator.cs`) builds a random race
-map: the same seed and parameters always give the same map. It is meant for training and
-evaluating controllers on many different courses.
+`MapGenerator.Generate(seed, params)` (`Assets/Scripts/Race/MapGenerator.cs`) builds a random map:
+the same seed and parameters always give the same map. It is meant for collecting data and for
+training and evaluating controllers in many different places.
 
-- **Course first, scenery second.** A random wind direction; a course from a template laid
-  in that wind; islands round the legs, kept out of a corridor along each leg (wider on
-  beats, for tacking room) and off the marks and the start; then hazards along the legs.
-- **Templates**: `windward_leeward` (beat, run back to a mark or a gate, reach to the finish),
-  `triangle` (beat, two reaches round a wing mark, reach to the finish), `slalom` (reaches and
-  runs only, a gybe at every mark, like Island Sprint), `random` (2-5 legs in any direction), or
-  `any` (one of these, from the seed).
-- **Settings** (`MapGenParams.setting`): where the course is sailed. `open` (the default) is open
-  water with islands, the maps every seed has always given. The others put land round the water
-  (`RaceMapDefinition.land`, a `LandSpec`: see below):
-  - `lake`: land all round. The lake is one oval round the course, a long and gently bent finger
-    lake, or lobes round the marks and legs (bays between them), with up to four arms and bays
-    reaching into the land; 50-450 m of water beyond the course's corridors. Islands as on open water.
-  - `river`: a river 80-340 m wide, straight, winding or meandering (a sine-generated curve with a
-    slow wobble), its width varying along it. The course follows the river: `windward_leeward` is
-    laid in a wind along the river (a beat up, the run back down through the start line to a mark
-    or gate below it, on down to the finish), `slalom` in a wind across it (marks alternating
-    sides), the other templates take any wind (marks along the river, half the time up and back).
-    `islands` sets what is in the river: islands in mid-stream (the river widens round them),
-    islands in side arms, sandbars on the inside of bends, and groyne fields (rows of short rock
-    jetties from one or both banks on straight stretches). The water is 6-16 m deep. The river flows,
-    one way or the other: 0.3-1.2 m/s in mid-stream (at most 15 % of `minWind`, times `current`),
-    faster where it narrows, slacker in the shallows by the banks and in the lee of islands and
-    groynes, about half as fast in side arms. It moves the boats as the whirlpools do
+- **The map first, the task later.** A generated map has no course and no hazards. Whoever uses it sets
+  the task in it: over the protocol, an inline scenario on `"map": "generated"` brings its own course,
+  start, wind and buoys. In the game such a map is for free sailing (no race, no bot).
+- **Map area** (`areaSize`, default 1000 m, 500-2000): a square centred on the origin. Islands, shoals,
+  landmarks and buoys are placed in it, their number per km², so a larger area holds more things rather
+  than larger ones. Water and land go on beyond it as scenery (a mainland, far islands, more
+  bridges, wind turbines and ships at anchor). `loaded.area` and `loaded.land` give the area and its land mask.
+- **Order.** The water of the setting, islands, their looks, a check of the navigable water, a start,
+  landmarks, shoals, navigation buoys, a second check, and the names of the features.
+- **Settings** (`MapGenParams.setting`). `open` (the default) is open water with islands, sometimes with
+  a mainland along one side. The others put land round the water (`RaceMapDefinition.land`, a `LandSpec`):
+  - `lake`: land all round. One oval, a long and gently bent finger lake that runs on out of the area,
+    or overlapping lobes, with up to four arms and bays reaching into the land.
+  - `river`: a river 80-340 m wide through the area, straight, winding or meandering (a sine-generated
+    curve with a slow wobble), its width varying along it. `islands` sets what is in it: islands in
+    mid-stream (the river widens round them), islands in side arms, sandbars on the inside of bends, and
+    groyne fields (rows of short rock jetties from one or both banks on straight stretches). The water is
+    6-16 m deep. The river flows, one way or the other: up to 0.75 m/s in mid-stream (times `current`),
+    faster where it narrows, slacker in the shallows by the banks and in the lee of islands and groynes,
+    about half as fast in side arms. It moves the boats as the whirlpools do
     (`EnvironmentManager.GetSurfaceCurrent`); `IslandManager.GetRiverCurrent` reads it.
-  - `coast`: land on one side, the open sea on the other. The coastline swings in bays and points,
-    may wrap round the course in a bay or reach out in a headland, and has inlets (fjords on a
+  - `coast`: land on one side, the open sea on the other, the land about 15-50 % of the area. The
+    coastline swings in bays and points, may have a large bay or a headland, and has inlets (fjords on a
     rocky coast); islands offshore.
   - `any`: one of the four, from the seed.
 
@@ -294,25 +321,19 @@ evaluating controllers on many different courses.
   sandy with dunes and heath), banks or beaches and cliffs in stretches along the shore (their
   height and edge varying along it), hills rising close behind, sometimes mountains further off,
   and trees. Sea coasts are cliffed more often and higher than lake shores. Lake and coast shores
-  that are rocky (some mixed or green ones too) have rocks and sea stacks just off them. With land
-  round the water the islands take a look whatever `looks` says, mostly the land's own. Whales stay out of lakes and rivers, whirlpools out of lakes.
-- **Parameters** (`MapGenParams`): `size` (leg length scale, 0.4-2.5; 1 means legs of about
-  130-420 m), `islands` and `hazards` (0-1 each; 1 is about Island Sprint's amount), `variety`
-  and `looks` (0-1 each, see below), `current` (a river's current, 0-2 times the one drawn from the
-  seed), `navMarks` and `landmarks` (0-1 each, see below; negative or missing means the value of
-  `variety`), `arcade` (the boat), `minWind` / `maxWind` (m/s). A map's islands are all it has: with
-  `islands` 0 there are none (the random layout of `"map": "random"` is not added).
-- **Variety.** With `variety` 0 (the default) the islands are rounded blobs of 12-110 m, kept well
-  clear of the legs: the maps every seed has always given. Above 0 the islands round the course are
-  drawn as features of every size and shape: single islands from 5 m rocks to 170 m (round to
-  6 times as long as wide, smooth to ragged), scatters of rocks, winding chains (joined into long,
-  bent islands or with straits between), crescents round a bay, big islands with peninsulas,
-  channels (two long, ragged islands of different sizes with a 25-80 m passage between), and sometimes a mainland coast beyond the
-  course. Land comes nearer the legs (the A* check still keeps every leg sailable). Coasts can be
+  that are rocky (some mixed or green ones too) have rocks and sea stacks just off them.
+- **Parameters** (`MapGenParams`): `setting`, `areaSize`, `islands`, `landmarks`, `shoals` and `navMarks`
+  (0-1 each, default 0.5), `current` (0-2, times the river's drawn current) and `arcade` (the boat).
+  The default wind (direction, 5-9 m/s) is drawn from the seed; a scenario or the options can set another.
+- **Islands** come as pieces of scenery of every size and shape: single islands from 5 m rocks to
+  170 m (round to 6 times as long as wide, smooth to ragged), scatters of rocks, winding chains (joined
+  into long, bent islands or with straits between), crescents round a bay, big islands with peninsulas,
+  and channels (two long, ragged islands with a 25-80 m passage between). Most stand in clusters with open
+  water between, the rest on their own; the number of clusters, how tight they are and the share outside
+  them are drawn per map. Two pieces keep at least 30 m apart, shallows included. Coasts can be
   bent by noise (`IslandSpec.warp`: hooks, inlets, irregular bays) and be rougher (`roughness` up
-  to 3). Overlapping pieces are one island: the terrain is the highest of them.
-- **Looks.** With `looks` 0 (the default) every island is the classic green hill with a beach rim,
-  exactly as before. With 1 every piece of scenery gets one of the newer looks (`IslandKind`,
+  to 3). Overlapping parts of a piece are one island: the terrain is the highest of them.
+- **Looks.** Every piece of scenery gets a look (`IslandKind`,
   `IslandSpec.kind`): `Stack` (sea stacks and skerries: small, steep, jagged rock spires and low
   awash rocks, no beach, no trees; the scatters of rocks become clusters of them), `Sandy` (low and
   flat, wide pale beaches, a dune ridge, sparse scrub), `Rocky` (cliffs at the waterline, knobbly
@@ -320,48 +341,44 @@ evaluating controllers on many different courses.
   headlands and cliffs with beaches in the bays). The kind suits the piece (a scatter of rocks is
   stacks, a peninsula is more often mixed or green) and the pieces of one island share it and its
   palette (`IslandSpec.lookSeed`): lighter or darker, warmer or cooler rock, sand and greens, all
-  natural colours. In between, that share of the pieces. The looks come from a random stream of
-  their own, so the course and the island layout are those of `looks` 0; the landforms only ever
+  natural colours. With land round the water 7 in 10 take the land's own look. The landforms only ever
   shrink inside the room an island was given (narrower shelves, coves cut inwards). Every landform
   is in the one height function, so the visual mesh, the collider, `GetWaterDepth`, the land mask
   and the map check agree (a stack in the camera image is land in the mask and stops the boat).
   Steep looks get finer meshes (a stack's cells are 0.35-1 m). Hand-made maps keep the classic look
-  unless an `IslandSpec` asks for a kind.
+  (a green hill with a beach rim) unless an `IslandSpec` asks for a kind.
   Vegetated ground of the newer looks and of the land is shaded in meadow, scrub and dry patches (field
   scale, about 90, 25 and 6 m) with tussocks near the camera (`SailSimTerrain.shader`). Bushes grow thick
   along the top of the shore and in patches and hedge lines further in (land: up to 14000 within 400 m of
   the water, `maxLandBushes`; islands of the newer looks: up to 260 each), reeds along low lake and river
   banks (`maxLandReeds`, visual only), and the land's trees go to the tiles nearest the water first (up to
   8000, `maxLandTrees`). Classic islands look as they always did.
-- **Buoys** (`navMarks`). Real world buoyage round the course, from a random stream of its own (the
-  course, islands and hazards are those of `navMarks` 0): lateral marks along both river banks
-  (numbered upstream, red even and green odd) and across narrows, in IALA region A or B (30 % B),
-  cardinal marks on the course side of rocks, isolated danger marks on lone rocks, safe water and
-  yellow special marks, mooring fields in sheltered water, strings of fishing floats, channel poles
-  along the shallows, and spare racing marks in a course mark's colour but another shape. The course
-  marks themselves get varied shapes (tetrahedron, cylinder, ball, the classic inflatable), colours
-  and sometimes numbers. A buoy's look is a `BuoyLook` (`MarkSpec.look`): shape (`can`, `cone`,
+- **Buoys** (`navMarks`). Real world buoyage in the map area, from a random stream of its own (the
+  rest of the map is that of `navMarks` 0): lateral marks along both river banks
+  (numbered upstream, red even and green odd) and across narrows, in IALA region A as in Germany (red to port going upstream),
+  cardinal marks on the open side of rocks, isolated danger marks on lone rocks, safe water and
+  yellow special marks, mooring fields in sheltered water, strings of fishing floats, and channel poles
+  along the shallows. Course marks are not among them: they come with the task. A buoy's look is a `BuoyLook` (`MarkSpec.look`): shape (`can`, `cone`,
   `sphere`, `pillar`, `spar`, `tetrahedron`, `cylinder`, `inflatable`, `mooring_ball`, `float`,
   `pole`), paint in bands or vertical stripes, an IALA topmark, size, a flag, up to 3 painted digits
   or letters, and weathering seeded by the mark and the appearance seed. Flags (on buoys, racing marks and the
   committee boat) fly downwind in the local wind, flutter, and droop in a calm (`WindFlag`). Names always give the true
-  paint colours. Everything keeps clear of the legs, marks, start, hazards and landmarks; the course
-  is checked again afterwards. `CourseInstruction` names the course marks by their look ("the pink
-  tetrahedron", "the white cylinder number 1"); classic marks keep their old wording.
+  paint colours. Buoys keep clear of the start and the landmarks, and one that would cut water off is
+  left out.
 - **Features** (`RaceMapDefinition.features`, `MapFeatures`, `MapGenerator.Features.cs`): the natural
   places the generator made, recorded from its geometry (no random draws, so the maps are unchanged)
   for instructions: lake, arm, bay, cove, inlet (a "fjord" on rocky land), headland, peninsula, coast,
   river, river_bend, side_arm, narrows, channel, groyne_field, island, islet, rock, rocks, island_chain,
-  island_group, sandbar, shoal. Each has a unique `description` ("the wide bay south-west of the start", "the
-  second bend downstream of the start", "the eastern island of the chain of islands"), a short `name`,
+  island_group, sandbar, shoal. Each has a unique `description` ("the wide bay in the south-west", "the
+  second bend going downstream", "the eastern island of the chain of islands"), a short `name`,
   a position, an outline and fields of its kind (a bay's mouth and opening direction, a headland's tip,
   a river's centre line, flow and width, a bend's turn and inside bank, a side arm's entrances, the
-  width of narrows and what they lie between, ...). Only features within about 2.5 km of the course;
+  width of narrows and what they lie between, ...). Places are named by where they lie in the map area; features far outside it are left out, and
   hand-made maps have none. Sent in `loaded.features`.
-- **Shoals** (`shoals`, `MapGenerator.Shoals.cs`): shallows under the water near the course, from a
+- **Shoals** (`shoals`, `MapGenerator.Shoals.cs`): shallows under the water in the map area, from a
   stream of their own, each always with the marks that warn of it (IALA, the map's region): banks of
   sand and reefs of rock in open water (an isolated danger mark on a small one, one to four cardinals
-  on the sides facing the course on a larger one; a reef has a few rocks awash), spits running out
+  on the sides facing open water on a larger one; a reef has a few rocks awash), spits running out
   from a shore (a cardinal off the tip), and banks along a river (lateral marks along their channel
   side, buoyage upstream). A shoal is an island lowered as a whole (`IslandSpec.submerge`), its top
   0.2 to 1.1 m under water: the keel (1.3 m) grounds on it, the router and `loaded.land` see it, and
@@ -374,17 +391,23 @@ evaluating controllers on many different courses.
 - **Landmarks** (`landmarks`). Built things, from a stream of their own as well, suited to the
   setting (`LandmarkSpec`, `RaceMapDefinition.landmarks`, built by `LandmarkBuilder` as one
   procedural mesh each): lighthouses in six styles on headlands, islets and rocks, beacons on rocks,
-  piers, small marinas with moored boats, breakwaters with a light, fish farms (ring pens with a feed
+  piers, small marinas with moored boats, breakwaters with a light (red or green by the harbour side, as in Germany), fish farms (ring pens with a feed
   barge, square pens on lakes, yellow special marks at the corners), boats on moorings (they swing
-  to the wind), houses, villages, churches, boathouses, beach huts, bridges over rivers (only 650 m
-  or more from the course), offshore wind turbines and ships at anchor far out. Solid parts in the
-  water have colliders, are land in `loaded.land` and are checked against the course like
+  to the wind), houses, villages, churches, boathouses, beach huts, bridges over rivers (every deck
+  at least 13 m above the water, so boats with their 8.5 m mast pass under, between the piers), offshore wind
+  turbines and ships at anchor in deep water, these three both in the map area and beyond it. Solid parts in the
+  water have colliders, are land in `loaded.land` and count in the water check like
   the islands; buildings on land are scenery and keep the trees away.
+  In a marina the pontoons, the fingers and each boat are solid by themselves, so a boat can sail into a free
+  berth. The bot, the water check and `loaded.land` still count the rows of berths as blocked (`LandmarkPart.keepClear`).
 - **Checked.** Every map is tested on a 4 m grid over the island terrain (the same height function
-  the game uses) and the solid hazards. Marks, lines and start slots must be in deep water, every
-  mark needs room to be rounded, and every leg must be sailable without a long detour (A*). A map
-  that fails is drawn again. A rock, barrel field or whirlpool that would block a leg is left out.
-  `MapGenerator.Check(map)` runs the same test on any map; Island Sprint and Archipelago pass it.
+  the game uses), the landmarks and the buoys. The largest connected stretch of navigable water (at least
+  4.5 m deep, 8 m from anything solid) must cover enough of the area (45 % on open water, 30 % by a coast,
+  25 % on a lake, 4 % on a river, which must also be open from end to end), and the start must lie in it. A
+  map that fails is drawn again. A shoal, landmark or buoy that would cut water off is left out.
+  `MapGenerator.Check(map)` runs the same test on any generated map. For a map with a course it tests the
+  course instead: marks and start in deep water, room to round every mark, every leg sailable without a
+  long detour (A*). The three hand-made maps pass it.
 - **Instruction.** `CourseInstruction` describes any map's course in words, for a policy that has
   a compass, GPS and a chart. It gives compass bearings and distances from one course element to the
   next, the rounding side, what the marks look like, a nearby island for each mark, upwind legs (tack),
@@ -393,7 +416,7 @@ evaluating controllers on many different courses.
   buoy, heading north. Then sail about 350 m north to the yellow buoy (with an island about 150 m to
   its north-west) and leave it to starboard. This leg is upwind, so you will have to tack. ..."
   `Text(map, 0)` is the canonical wording, `Text(map, k)` a paraphrase, and `Steps(map)` one sentence
-  per course element. The protocol sends all three in `loaded.instruction` for built-in and generated
+  per course element. The protocol sends all three in `loaded.instruction` for the built-in
   maps, and `VideoRecorder` writes them next to its videos (`<map>-instruction.txt`).
 
 To play one, use `-sailsim-map generated -sailsim-map-seed 7` (and `-sailsim-map-setting river` for
@@ -401,8 +424,8 @@ a setting other than open water) or the config file:
 
 ```json
 "map": "generated", "mapSeed": 7,
-"generator": { "setting": "open", "template": "any", "size": 1, "islands": 0.5, "variety": 0, "looks": 0,
-               "hazards": 0.5, "current": 1, "navMarks": -1, "landmarks": -1, "arcade": true, "minWind": 5, "maxWind": 9 },
+"generator": { "setting": "open", "areaSize": 1000, "islands": 0.5, "landmarks": 0.5, "shoals": 0.5,
+               "navMarks": 0.5, "current": 1, "arcade": true },
 "appearance": { "seed": 3 }
 ```
 
@@ -410,8 +433,8 @@ a setting other than open water) or the config file:
 
 Light, sky, weather and water colour, apart from the map: `AppearanceSpec`
 (`Assets/Scripts/Environment/Appearance.cs`), drawn from a seed of its own, so one map can be shown
-under many looks. Without one (the default, and always in the browser build) the game looks as it
-always did. Set it with `-sailsim-appearance-seed N`, the config's `"appearance"` block or the
+under many looks. Without one the game looks as it
+always did, except on Harbour Run, which brings its own (`RaceMapDefinition.appearance`). Set it with `-sailsim-appearance-seed N`, the config's `"appearance"` block or the
 protocol's `options.appearance`. Every key but `seed` is drawn from the seed when missing and wins
 over the draw when given:
 
@@ -459,20 +482,16 @@ map, and every hand-made one) is built exactly as before.
 The map is laid for its own wind direction, which it sets unless the config file sets the
 wind. **N** in game loads the next seed. Over the protocol, use scenario `generated` (see below).
 
-Batch check: generates 50 seeds per template (`-mapgen-setting lake` and so on for the other settings),
-checks each one is deterministic and passes `Check`,
-logs attempts and timing, and draws charts of the first few to `Logs/MapGen/` (also in the menu:
-**SailSim → Generate Test Maps**):
+Batch check: generates 50 seeds per setting (`-mapgen-setting lake` for one of them), checks that each is
+deterministic and passes `MapGenerator.Check`, logs attempts, timing and contents, and draws charts of the
+first few to `Logs/MapGen/` (also in the menu: **SailSim → Generate Test Maps**). It also checks the
+hand-made maps and prints a hash of their terrain, which a change to the generator should leave as it was:
 
 ```sh
 Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Run \
-  -mapgen-count 200 -mapgen-setting open -mapgen-islands 1 -mapgen-variety 1 -mapgen-looks 1 -mapgen-hazards 1 -logFile mapgen.log
+  -mapgen-count 200 -mapgen-setting open -mapgen-area 1000 -mapgen-islands 1 -logFile mapgen.log
 grep '^MAPGEN' mapgen.log
 ```
-
-`MapGenTest.Fingerprint` writes one hash per map (4 templates x 100 seeds x 3 island densities) to
-`Logs/MapGen/fingerprint.txt`: run it before and after a change to the generator or the terrain and
-compare the files, to prove existing maps stay as they were.
 
 Videos: `VideoRecorder` lets the course autopilot sail a map and records a raw MP4: only the camera
 image, with no HUD, rounding arrows or other overlays. Each frame advances the simulation by a fixed
@@ -513,7 +532,7 @@ About 17 ms more than `rgb` alone at 640 x 360 (mostly PNG encoding); `boxes` al
 camera pose and the objects, and `classes.json`).
 
 `MapGenerator.Version` goes up whenever the same seed and parameters start giving a different map
-(3: shoals; 2: buoys, landmarks, features; maps with `variety` 0 are the same in all three).
+(4: the map without a course, in a map area; 3: shoals; 2: buoys, landmarks, features).
 Record it with the seed and parameters of every training episode.
 
 ## Islands (random map)
@@ -583,12 +602,14 @@ has open; run it on a copy of the project then.
 
 What it serves:
 
-- **Scenarios** by name: `sprint` (Island Sprint, arcade boat) and `archipelago` (realistic boat),
+- **Scenarios** by name: `harbour` (Harbour Run, arcade boat, default look), `sprint` (Island Sprint, arcade boat) and `archipelago` (realistic boat),
   their courses and start slots, and `generated`: a map from `MapGenerator` (see "Generated
   maps"). By default it uses the `load`'s seed, so a new `load` with another seed gives another map,
   and a `reset` changes only the weather. `options.generator` sets `seed` (a fixed map for any
-  weather seed), `setting` (`open`, `lake`, `river`, `coast` or `any`), `template`, `size`, `islands`, `variety`,
-  `looks`, `hazards`, `current` (the river's current, 0-2 times the drawn one), `nav_marks`, `landmarks`, `shoals`, `min_wind` and `max_wind`.
+  weather seed), `setting` (`open`, `lake`, `river`, `coast` or `any`), `area_size` (m), `islands`,
+  `landmarks`, `shoals`, `nav_marks` and `current` (the river's current, 0-2 times the drawn one). Such a map has no
+  course: `loaded.course` is null, boats start in open water, and `loaded.area` (`{east, north, size}`: the
+  south-west corner and the side) is the square `loaded.land` covers.
   `options.appearance` sets the look (see "Appearance"); `loaded.appearance` then says what was drawn
   (`seed`, `weather`, `time_of_day`, `sun_elevation`, `sun_azimuth`, `cloud_cover`, `visibility`,
   `haze`, `rain`, `water_color`, `water_rgb`, `turbidity`, `exposure`). `loaded.buoys` entries add
@@ -596,17 +617,17 @@ What it serves:
   `safe_water`, `special`, `mooring`, `fishing_float`, `channel_pole`, `racing_mark`, the course kinds;
   `buoy` for a scenario's), `shape`, `colors` (top to bottom), `stripes`, `topmark`, `number`, `flag`,
   `height`, `region` (lateral marks) and `description` ("red can number 4"); `color` is the first
-  paint colour. `loaded.instruction.marks` describes each course mark the same way. `loaded.landmarks`
+  paint colour (`[r, g, b]` when it is none of the spec's names). `loaded.instruction.marks` describes each course mark the same way. `loaded.landmarks`
   lists `{id, kind, description, east, north, heading, radius, height, footprint}` (footprint: the
   polygons of its solid parts in the water). Inline scenario buoys take optional `shape`, `topmark`,
   `number`, `colors` (1-4 of red, green, yellow, orange, pink, white, black, blue, grey, brown) and
   `stripes`. Each
   boat's state also carries `current` (`{east, north}`, m/s: the surface current at the boat, of a river or a
   whirlpool; a field the spec's clients ignore until they know it). The wind
-  direction is the map's own. `loaded` returns its course, buoys, hazards and land mask as for
+  is the map's own unless `options.wind_speed` or `wind_direction` says otherwise. `loaded` returns its course, buoys, hazards and land mask as for
   the other maps. Inline scenarios (the scenario YAML as JSON, named by `load.name`,
-  else `"inline"`) on one of those maps (`"map": "generated"`: the generated world for
-  `options.generator`, its islands and hazards without its course; `sim_protocol.tasks` puts its
+  else `"inline"`) on one of those maps (`"map": "generated"`: the generated map for
+  `options.generator`; `sim_protocol.tasks` puts its
   task buoys there), with their own course, start, wind and buoys; the course maps to a `RaceMapDefinition` as in
   `scenarios/README.md` (`rounding_radius` → `RaceManager.roundingRadius`, the start line's
   starboard end is drawn as the committee boat, which is visual only). `loaded.course.marks` holds
@@ -626,8 +647,8 @@ What it serves:
 - **Policy keys**: an inline scenario's `sensors`, `chart` and `instruction` (what a policy may
   know, `sim_protocol.sensors`) are accepted and ignored: the session always reports everything.
 - **Options**: `physics` (`arcade` | `realistic`), `hazards` (false removes barrels, power-ups,
-  rock spires, motorboats, whales and whirlpools; gusts and calms stay), `wave_height`,
-  `boat_collisions`, `randomise_hazards`, `generator` (scenario `generated` only). A session
+  rock spires, motorboats, whales and whirlpools; gusts and calms stay), `wave_height`, `wind_speed` (m/s) and
+  `wind_direction` (degrees, from; both for named scenarios only), `boat_collisions`, `randomise_hazards`, `generator` (scenario `generated` only). A session
   ignores `SailSimConfig.json`.
 - **Seeds**: `wind.seed = seed`, `waves.seed = seed + 1` at every `reset`; hazard layouts keep the
   map's seeds unless `randomise_hazards` (then a `reset` with a new seed rebuilds the world).

@@ -35,20 +35,20 @@ namespace SailSim
             int SSeed() { return (int)(_srng.NextU() & 0x7FFFFFFFu); }
 
             /// <summary>
-            /// Shallows under the water near the course, each with the marks that warn of it, on a stream of its own (the
-            /// course, islands, hazards and landmarks are those of shoals 0). A shoal is an island of the map lowered
-            /// as a whole (IslandSpec.submerge) so its top is 0.2 to 1.1 m under water: it shows as lighter water in clear
-            /// conditions, the keel grounds on it, and the course check routes round it. Marks follow IALA: an isolated
-            /// danger mark on a small bank, cardinals round a larger one on the sides towards the course, a cardinal off
+            /// Shallows under the water in the map area, each with the marks that warn of it, on a stream of their own (the
+            /// islands and landmarks are those of shoals 0). A shoal is an island of the map lowered as a whole
+            /// (IslandSpec.submerge) so its top is 0.2 to 1.1 m under water: it shows as lighter water in clear
+            /// conditions, the keel grounds on it, and the water check sees it. Marks follow IALA: an isolated
+            /// danger mark on a small bank, cardinals round a larger one on the sides towards open water, a cardinal off
             /// the tip of a spit, lateral marks along the channel side of a river bank (region as PlaceNavMarks draws it).
-            /// A shoal whose marks cannot go in, or that leaves the course unsailable, is not added.
+            /// A shoal whose marks cannot go in, or that would cut water off, is not added.
             /// </summary>
             void PlaceShoals()
             {
-                _srng = new SmallRng(Mix(_seed, 0x53484F4C + 7919 * (int)_setting + 104729 * (int)_template) ^ (uint)(_attempt * 0x2545F491));
+                _srng = new SmallRng(Mix(_seed, 0x53484F4C + 7919 * (int)_setting) ^ (uint)(_attempt * 0x2545F491));
                 _sRegionB = NavRegionB();
                 float n = Mathf.Clamp01(_p.shoals);
-                int target = Mathf.Max(1, Mathf.RoundToInt(Mathf.Lerp(1f, 4f, n) * SR(0.7f, 1.3f)));
+                int target = Mathf.Max(1, Mathf.RoundToInt(Mathf.Lerp(1f, 5f, n) * SR(0.7f, 1.3f) * _km2));
                 string[] types; float[] w;
                 switch (_setting)
                 {
@@ -72,28 +72,7 @@ namespace SailSim
                 var islands = new List<IslandSpec>(_map.islands);
                 foreach (Shoal s in _shoals) { islands.Add(s.spec); islands.AddRange(s.rocks); }
                 _map.islands = islands.ToArray();
-                _field = _landField != null ? new IslandManager.Field(_map.islands, _map.seabedDepth, _landField)
-                                            : new IslandManager.Field(_map.islands, _map.seabedDepth);
-            }
-
-            /// <summary>Takes a shoal out of the map (its landform, rocks and marks: KeepSailable re-lists the marks).</summary>
-            void RemoveShoal(Shoal s)
-            {
-                _shoals.Remove(s);
-                var isl = new List<IslandSpec>(_map.islands);
-                isl.Remove(s.spec);
-                foreach (IslandSpec r in s.rocks) isl.Remove(r);
-                _map.islands = isl.ToArray();
-            }
-
-            /// <summary>Puts back a shoal RemoveShoal took out, where it was.</summary>
-            void RestoreShoal(Shoal s, int index)
-            {
-                _shoals.Insert(Mathf.Min(index, _shoals.Count), s);
-                var isl = new List<IslandSpec>(_map.islands);
-                isl.Add(s.spec);
-                isl.AddRange(s.rocks);
-                _map.islands = isl.ToArray();
+                _field = MakeField();
             }
 
             // ------------------------------------------------------------ the kinds
@@ -102,13 +81,13 @@ namespace SailSim
             bool TryBank(bool reef)
             {
                 Vector2 c;
-                if (!SpotNearCourse(60f, 360f, out c)) return false;
+                if (!DeepSpot(out c)) return false;
                 float hw = reef ? SR(8f, 26f) : SR(9f, 32f);
                 float stretch = SChance(0.6f) ? SR(1f, 1.8f) : SR(1.8f, 3.5f);
                 IslandSpec spec = ShoalSpec(c, hw, stretch, SR(0f, 180f), reef);
                 float top = reef ? SR(0.2f, 0.8f) : SR(0.4f, 1.1f);
                 float ext = hw * stretch;
-                if (CourseDistance(c) < ext + 30f || !ClearOfThings(c, ext + 15f) || !OpenWater(c, spec, 6f)) return false;
+                if (StartDistance(c) < ext + StartRoom || !ClearOfThings(c, ext + 15f) || !OpenWater(c, spec, 6f)) return false;
                 Shoal s;
                 if (!Lower(spec, top, reef ? "reef" : "bank", out s)) return false;
                 if (reef)
@@ -124,7 +103,7 @@ namespace SailSim
                     }
                     s.field = null;      // ShoalDepth with the rocks from here on
                 }
-                // marks: one isolated danger mark on a bank of limited extent, else cardinals on the sides towards the course
+                // marks: one isolated danger mark on a bank of limited extent, else cardinals on the sides towards open water
                 if (ext < 22f && SChance(0.85f))
                 {
                     BuoyLook l = BuoyLook.Danger(SChance(0.6f) ? BuoyShape.Pillar : BuoyShape.Spar);
@@ -133,10 +112,10 @@ namespace SailSim
                 }
                 else
                 {
-                    Vector2 toCourse = NearestCoursePoint(c) - c;
-                    int q = Quadrant(toCourse);
+                    Vector2 toOpen = OpenSide(c, ext);
+                    int q = Quadrant(toOpen);
                     var order = new List<int> { q };
-                    float second = Mathf.DeltaAngle(q * 90f, Bearing(toCourse));
+                    float second = Mathf.DeltaAngle(q * 90f, Bearing(toOpen));
                     order.Add((q + (second >= 0f ? 1 : 3)) % 4);
                     order.Add((q + (second >= 0f ? 3 : 1)) % 4);
                     order.Add((q + 2) % 4);
@@ -156,7 +135,7 @@ namespace SailSim
             bool TrySpit()
             {
                 Vector2 p;
-                if (!SpotNearCourse(70f, 320f, out p)) return false;
+                if (!DeepSpot(out p)) return false;
                 // the nearest shore from there
                 Vector2 shore = Vector2.zero, toLand = Vector2.zero;
                 float best = float.MaxValue;
@@ -177,7 +156,7 @@ namespace SailSim
                 s.tip = tip;
                 s.axisDeg = Mathf.Round(Mathf.Repeat(Bearing(dir), 360f));
                 if (_field.Depth(tip.x + dir.x * 15f, tip.y + dir.y * 15f) < 5f) return false;      // runs into other land
-                if (CourseDistance(tip) < 45f || !ClearOfThings(tip, 0.5f * length + 10f) || !ClearOfThings(centre, 0.5f * length + 10f)) return false;
+                if (!_area.Contains(tip) || StartDistance(tip) < 0.5f * length + StartRoom || !ClearOfThings(tip, 0.5f * length + 10f) || !ClearOfThings(centre, 0.5f * length + 10f)) return false;
                 if (!CardinalOff(s, tip, dir, Quadrant(dir))) return false;
                 return Commit(s, centre, 0.5f * length + 45f);
             }
@@ -186,8 +165,8 @@ namespace SailSim
             bool TryRiverBank()
             {
                 if (_rp == null || _rp.Length < 3) return false;
-                int i = Mathf.Min(_rp.Length - 2, 1 + (int)(_srng.Next01() * (_rp.Length - 2)));
-                if (CourseDistance(_rp[i]) > 240f) return false;
+                int i = Mathf.Clamp(_r0 + (int)(_srng.Next01() * (_r1 - _r0 + 1)), 1, _rp.Length - 2);
+                if (!_area.Contains(_rp[i])) return false;
                 float hwR = _rhw[i];
                 float side = SChance(0.5f) ? 1f : -1f;
                 Vector2 nrm = RNormal(i) * side;                       // towards the bank the shoal hangs off
@@ -198,7 +177,7 @@ namespace SailSim
                 Shoal s;
                 if (!Lower(spec, SR(0.4f, 1.0f), "river_bank", out s)) return false;
                 s.axisDeg = Mathf.Round(Mathf.Repeat(Bearing(_rt[i]), 180f));
-                if (!ClearOfThings(centre, hw * stretch + 10f)) return false;
+                if (!_area.Contains(centre) || !ClearOfThings(centre, hw * stretch + 10f) || StartDistance(centre) < hw * stretch) return false;
                 // the side of the channel it marks, going upstream: the left bank is the port hand
                 Vector2 up = _riverFlow >= 0f ? -_rt[i] : _rt[i];
                 bool port = Vector2.Dot(nrm, -RightOf(up)) > 0f;
@@ -332,7 +311,7 @@ namespace SailSim
 
             bool AddShoalMark(Shoal s, MarkKind kind, Vector2 p, BuoyLook look, string label)
             {
-                if (CourseDistance(p) < 14f || MarkClearanceRaw(p) < 25f) return false;
+                if (!_area.Contains(p) || StartDistance(p) < 30f) return false;
                 if (_field.Depth(p.x, p.y) < 1.5f) return false;
                 float r = look.Radius;
                 foreach (MarkSpec m in _map.marks) if ((m.Position - p).magnitude < r + BuoyLook.MarkRadius(m) + 6f) return false;
@@ -344,15 +323,14 @@ namespace SailSim
                 return true;
             }
 
-            /// <summary>Into the map if the course stays sailable round the shoal and its marks.</summary>
+            /// <summary>Into the map, unless the shoal and its marks cut water off.</summary>
             bool Commit(Shoal s, Vector2 c, float reach)
             {
-                bool[] before = _grid.Snapshot();
-                // stricter than Check (deeper, wider marks): this grid's cells lie elsewhere than Check's, and a gap a
-                // cell wide must not pass here and fail there
-                _grid.StampShallow(c, reach + 8f, (x, z) => ShoalDepth(s, x, z), Shallow + 1.5f);
-                foreach (MarkSpec m in s.marks) _grid.StampCircle(m.Position, MarkStampRadius(m.kind) + 2f);
-                if (CheckCourse(_grid, _field, _plan, _map.startSlots) != null) { _grid.Restore(before); return false; }
+                if (!TryStamp(g =>
+                {
+                    g.StampShallow(c, reach + 8f, (x, z) => ShoalDepth(s, x, z), Shallow);
+                    foreach (MarkSpec m in s.marks) g.StampCircle(m.Position, MarkStampRadius(m.kind));
+                })) return false;
                 var all = new List<MarkSpec>(_map.marks);
                 all.AddRange(s.marks);
                 _map.marks = all.ToArray();
@@ -360,14 +338,11 @@ namespace SailSim
                 return true;
             }
 
-            /// <summary>A point in deep enough water between dMin and dMax from the course.</summary>
-            bool SpotNearCourse(float dMin, float dMax, out Vector2 p)
+            /// <summary>A point of the map area in deep enough water for a shoal to stand in.</summary>
+            bool DeepSpot(out Vector2 p)
             {
-                int leg = Mathf.Min(_plan.Legs - 1, (int)(_srng.Next01() * _plan.Legs));
-                Vector2 on = Vector2.Lerp(_plan.points[leg], _plan.points[leg + 1], _srng.Next01());
-                p = on + Dir(SR(0f, 360f)) * SR(dMin, dMax);
-                float d = CourseDistance(p);
-                return d >= dMin * 0.8f && d <= dMax && _field.Depth(p.x, p.y) >= 6f;
+                p = new Vector2(SR(_area.xMin, _area.xMax), SR(_area.yMin, _area.yMax));
+                return _field.Depth(p.x, p.y) >= 6f;
             }
 
             /// <summary>Deep water round the shoal (it stands on its own, not on another island's shelf).</summary>
@@ -384,36 +359,15 @@ namespace SailSim
                 return true;
             }
 
-            /// <summary>Clear of the hazards, the landmarks, the other boats' routes and the other shoals.</summary>
+            /// <summary>Clear of the landmarks and the other shoals.</summary>
             bool ClearOfThings(Vector2 p, float r)
             {
                 RaceMapDefinition map = _map;
-                foreach (RockClusterSpec rc in map.rockClusters) if ((rc.center - p).magnitude < rc.radius * 1.25f + r + 8f) return false;
-                foreach (BarrelFieldSpec f in map.barrelFields)
-                    if ((f.center - p).magnitude < 0.5f * Mathf.Sqrt(f.across * f.across + f.depth * f.depth) + r + 10f) return false;
-                foreach (WhirlpoolSpec wp in map.whirlpools) if ((wp.center - p).magnitude < wp.radius + r + 15f) return false;
-                foreach (WhaleSpec wh in map.whales) if ((wh.center - p).magnitude < wh.loopRadius + r + 15f) return false;
-                foreach (NpcRouteSpec n in map.npcRoutes) if (SegDist(p, n.a, n.b) < r + 18f) return false;
-                foreach (BoostPickupSpec bp in map.boostPickups) if ((bp.position - p).magnitude < r + 10f) return false;
                 if (map.landmarks != null)
-                    foreach (LandmarkSpec lm in map.landmarks) if ((new Vector2(lm.x, lm.z) - p).magnitude < lm.radius + r + 8f) return false;
+                    foreach (LandmarkSpec lm in map.landmarks) if (LandmarkGap(lm, p) < r + 8f) return false;
                 foreach (Shoal s in _shoals)
                     if ((new Vector2(s.spec.x, s.spec.z) - p).magnitude < 0.5f * Mathf.Max(s.length, s.width) + r + 40f) return false;
                 return true;
-            }
-
-            Vector2 NearestCoursePoint(Vector2 p)
-            {
-                Vector2 best = _plan.points[0];
-                float bd = float.MaxValue;
-                for (int l = 0; l < _plan.Legs; l++)
-                {
-                    Vector2 a = _plan.points[l], ab = _plan.points[l + 1] - a;
-                    float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(1e-6f, ab.sqrMagnitude));
-                    Vector2 q = a + t * ab;
-                    if ((q - p).sqrMagnitude < bd) { bd = (q - p).sqrMagnitude; best = q; }
-                }
-                return best;
             }
 
             static int Quadrant(Vector2 d) { return Mathf.RoundToInt(Mathf.Repeat(Bearing(d), 360f) / 90f) % 4; }

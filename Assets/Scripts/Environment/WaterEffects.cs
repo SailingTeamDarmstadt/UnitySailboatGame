@@ -232,6 +232,7 @@ namespace SailSim
                     foreach (LandmarkPart p in l.parts)
                     {
                         if (p == null || !p.solid) continue;
+                        if (l.kind == LandmarkKind.Marina && p.type >= 2) continue;   // many boats: they would use up the rings
                         if (p.y > 3f) continue;                         // a deck high above the water: its piles show no ring
                         if (p.round)
                         {

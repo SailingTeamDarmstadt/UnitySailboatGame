@@ -16,7 +16,8 @@ namespace SailSim
         Archipelago = 0,    // long buoyed triangle course, realistic boat (RaceMaps.Archipelago)
         RandomIslands = 1,  // seeded random islands around the origin, no course
         Sprint = 2,         // 2-3 minute downwind minigame course, arcade boat (RaceMaps.Sprint)
-        Generated = 3       // a random course from MapGenerator (mapSeed, generator); N draws the next one
+        Generated = 3,      // a random course from MapGenerator (mapSeed, generator); N draws the next one
+        Harbour = 4         // 3-4 minute minigame course from the sea into a harbour town, arcade boat (RaceMaps.Harbour)
     }
 
     public enum GameMode
@@ -113,8 +114,8 @@ namespace SailSim
         const int WaterLayerP1 = 29;
         const int WaterLayerP2 = 30;
 
-        [Tooltip("Sprint = short minigame course; Archipelago = long race course; RandomIslands = free sailing.")]
-        public MapKind map = MapKind.Sprint;
+        [Tooltip("Harbour (default) and Sprint = short minigame courses; Archipelago = long race course; RandomIslands = free sailing.")]
+        public MapKind map = MapKind.Harbour;
 
         [Tooltip("Generated map: its seed. N in game goes to the next seed.")]
         public int mapSeed = 1;
@@ -142,6 +143,8 @@ namespace SailSim
         public Sailboat Boat { get; private set; }
         public SailboatEnv Env { get; private set; }
         public RaceMapDefinition RaceMap { get; private set; }
+        /// <summary>Whether the map has a course to race (random and generated maps have none: free sailing).</summary>
+        public bool HasCourse { get { return RaceMap != null && RaceMap.course.Length > 0; } }
         public RaceManager Race { get; private set; }
         public RaceEntrant PlayerEntrant { get; private set; }
         /// <summary>Esc menu: pauses the game, wind / wave settings, mode, bot level.</summary>
@@ -174,6 +177,17 @@ namespace SailSim
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void EnsureOnEveryLoad()
+        {
+            // not only at startup: map and mode switches reload the scene, and if its own GameBootstrap did not
+            // load (seen in player builds: "script is missing") the world would stay empty
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            EnsureExists();
+        }
+
+        static void OnSceneLoaded(Scene scene, LoadSceneMode loadMode) { EnsureExists(); }
+
         static void EnsureExists()
         {
             if (Instance == null)
@@ -239,7 +253,8 @@ namespace SailSim
             if (lookArg != null && int.TryParse(lookArg, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out lookSeed))
                 _appearance = AppearanceSpec.Parse(new Dictionary<string, object> { { "seed", (double)lookSeed } }, AppearanceSeedArg);
 
-            if (map == MapKind.Sprint) RaceMap = RaceMaps.Sprint();
+            if (map == MapKind.Harbour) RaceMap = RaceMaps.Harbour();
+            else if (map == MapKind.Sprint) RaceMap = RaceMaps.Sprint();
             else if (map == MapKind.Archipelago) RaceMap = RaceMaps.Archipelago();
             else if (map == MapKind.Generated)
             {
@@ -251,7 +266,7 @@ namespace SailSim
                 if (RaceMap.windSpeed > 0f && !configSetWind)
                 {
                     Environment.wind.speed = RaceMap.windSpeed;
-                    // a generated course is laid for its own wind direction (the built-in maps for the default, north)
+                    // a generated map draws its own wind direction (the built-in maps are laid for the default, north)
                     if (map == MapKind.Generated) Environment.wind.directionDeg = RaceMap.designWindDeg;
                     Environment.MarkDirty();
                 }
@@ -265,12 +280,12 @@ namespace SailSim
                 startHeadingDeg = RaceMap.startHeadingDeg;
             }
             EnsureSun();
-            Appearance.Apply(_appearance, RaceMap);
+            Appearance.Apply(_appearance ?? (RaceMap != null ? RaceMap.appearance : null), RaceMap);
             islandsGo.SetActive(true);
 
-            if (RaceMap == null && mode == GameMode.VsBot)
+            if (!HasCourse && mode == GameMode.VsBot)
             {
-                Debug.LogWarning("SailSim: the bot needs a race map; playing solo on the random map");
+                Debug.LogWarning("SailSim: the bot needs a map with a course; playing solo");
                 mode = GameMode.Solo;
             }
 
@@ -558,7 +573,7 @@ namespace SailSim
             float heading;
             if (RaceMap != null)
             {
-                pos = mode == GameMode.Solo
+                pos = mode == GameMode.Solo || !HasCourse
                     ? RaceMap.StartPosition(slot % Mathf.Max(1, RaceMap.startSlots.Length))
                     : PairedStart(slot);
                 heading = RaceMap.startHeadingDeg;
@@ -590,8 +605,8 @@ namespace SailSim
             r.BaseSailArea = r.Boat.sailArea;
             r.BaseFriction = r.Boat.frictionCoeff;
             r.BaseWaveDrag = r.Boat.waveDragCoeff;
-            // a session map without a course has no race to enter
-            if (Race != null && (ActiveSession == null || Race.WaypointCount > 0))
+            // a map without a course has no race to enter
+            if (Race != null && Race.WaypointCount > 0)
             {
                 r.Entrant = Race.Register(r.Boat, name);
                 r.Entrant.Color = livery.marker;
@@ -820,9 +835,9 @@ namespace SailSim
         public void SwitchMode(GameMode newMode)
         {
             if (newMode == mode) return;
-            if (newMode == GameMode.VsBot && RaceMap == null)
+            if (newMode == GameMode.VsBot && !HasCourse)
             {
-                Debug.LogWarning("SailSim: the bot needs a race map");
+                Debug.LogWarning("SailSim: the bot needs a map with a course");
                 return;
             }
             s_modeOverride = newMode;
@@ -832,7 +847,18 @@ namespace SailSim
             ReloadCurrentScene();
         }
 
-        /// <summary>Generated map: build the next seed's course (reloads the scene, keeps mode and bot level).</summary>
+        /// <summary>Restart the game on another map (reloads the scene, keeps mode and bot level).</summary>
+        public void SwitchMap(MapKind newMap)
+        {
+            if (newMap == map) return;
+            s_modeOverride = mode;
+            s_botOverride = botDifficulty;
+            s_mapOverride = newMap;
+            s_mapSeedOverride = mapSeed;
+            ReloadCurrentScene();
+        }
+
+        /// <summary>Generated map: build the next seed's map (reloads the scene, keeps mode and bot level).</summary>
         public void NextGeneratedMap()
         {
             if (map != MapKind.Generated) return;
@@ -873,7 +899,7 @@ namespace SailSim
                 }
                 else
                 {
-                    text = "A/D rudder · W/S sail out/in · R restart · RMB orbit · scroll zoom · H HUD · Esc settings · " + modes;
+                    text = "A/D rudder · W/S sail out/in · R restart · RMB orbit · scroll zoom · H HUD · Esc settings, maps · " + modes;
                     if (mode == GameMode.VsBot) text += " · B bot: " + botDifficulty;
                     if (map == MapKind.Generated) text += " · N next map (seed " + mapSeed + ")";
                 }
@@ -917,20 +943,14 @@ namespace SailSim
             [Serializable]
             public class Block
             {
-                public string template = "any";
                 public string setting = "open";
-                public float size = 1f;
+                public float areaSize = 1000f;
                 public float islands = 0.5f;
-                public float variety = 0f;
-                public float looks = 0f;
-                public float hazards = 0.5f;
+                public float landmarks = 0.5f;
+                public float shoals = 0.5f;
+                public float navMarks = 0.5f;
                 public float current = 1f;
-                public float navMarks = -1f;
-                public float landmarks = -1f;
-                public float shoals = -1f;
                 public bool arcade = true;
-                public float minWind = 5f;
-                public float maxWind = 9f;
             }
         }
 
@@ -948,6 +968,7 @@ namespace SailSim
         {
             string n = (name ?? "").Trim().ToLowerInvariant();
             if (n == "sprint" || n == "island-sprint" || n == "minigame") { kind = MapKind.Sprint; return true; }
+            if (n == "harbour" || n == "harbor" || n == "harbour-run") { kind = MapKind.Harbour; return true; }
             if (n == "archipelago" || n == "race") { kind = MapKind.Archipelago; return true; }
             if (n == "random" || n == "randomislands" || n == "random-islands") { kind = MapKind.RandomIslands; return true; }
             if (n == "generated" || n == "generator" || n == "gen") { kind = MapKind.Generated; return true; }
@@ -984,7 +1005,7 @@ namespace SailSim
                     string name = JsonUtility.FromJson<MapConfig>(json).map;
                     MapKind kind;
                     if (TryParseMap(name, out kind)) map = kind;
-                    else Debug.LogWarning("SailSim: unknown map '" + name + "' (use \"sprint\", \"archipelago\", \"generated\" or \"random\")");
+                    else Debug.LogWarning("SailSim: unknown map '" + name + "' (use \"harbour\", \"sprint\", \"archipelago\", \"generated\" or \"random\")");
                 }
                 if (json.Contains("\"mode\"") || json.Contains("\"bot\"") || json.Contains("Collisions\""))
                 {
@@ -1000,24 +1021,16 @@ namespace SailSim
                 if (json.Contains("\"generator\""))
                 {
                     GeneratorConfig.Block g = JsonUtility.FromJson<GeneratorConfig>(json).generator;
-                    CourseTemplate t;
-                    if (MapGenParams.TryParseTemplate(g.template, out t)) generator.template = t;
-                    else Debug.LogWarning("SailSim: unknown generator template '" + g.template + "'");
                     MapSetting st;
                     if (MapGenParams.TryParseSetting(g.setting, out st)) generator.setting = st;
                     else Debug.LogWarning("SailSim: unknown generator setting '" + g.setting + "' (use open, lake, river, coast or any)");
-                    generator.size = g.size;
+                    generator.areaSize = g.areaSize;
                     generator.islands = g.islands;
-                    generator.variety = g.variety;
-                    generator.looks = g.looks;
-                    generator.hazards = g.hazards;
-                    generator.current = g.current;
-                    generator.navMarks = g.navMarks;
                     generator.landmarks = g.landmarks;
                     generator.shoals = g.shoals;
+                    generator.navMarks = g.navMarks;
+                    generator.current = g.current;
                     generator.arcade = g.arcade;
-                    generator.minWind = g.minWind;
-                    generator.maxWind = g.maxWind;
                     generator.Sanitize();
                 }
                 // (the generator block has an "islands" field of its own)

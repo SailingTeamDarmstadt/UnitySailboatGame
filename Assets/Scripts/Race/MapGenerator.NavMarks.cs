@@ -10,19 +10,17 @@ namespace SailSim
             // ------------------------------------------------------------ navigation marks and other buoys
 
             /// <summary>
-            /// Navigation marks and other buoys round the course, and the course marks' own look. Drawn from a stream of
-            /// its own (the course, islands and hazards are those of navMarks 0); _p.navMarks scales how many:
-            ///   course marks   racing inflatables of varied shapes and colours (all alike, or each its own), numbered at times
-            ///   lateral marks  along the river (numbered upstream) and across narrows, IALA region A or B for the whole map
-            ///   cardinals      on the side of a rock or small island towards the course; isolated danger marks on lone rocks
-            ///   safe water     red and white in open water off the course
+            /// Navigation marks and other buoys in the map area, from a stream of their own (the islands, landmarks and
+            /// shoals are those of navMarks 0); _p.navMarks and the size of the area scale how many:
+            ///   lateral marks  along the river (numbered upstream) and across narrows, IALA region A (Germany: red to port)
+            ///   cardinals      on the side of a rock or small island towards open water; isolated danger marks on lone rocks
+            ///   safe water     red and white in open water
             ///   special marks  yellow: a line of them off a beach, single ones in open water
             ///   moorings       fields of balls in sheltered water near the shore
             ///   fishing floats strings of small floats with flags
             ///   channel poles  withies or painted poles along the edge of the shallows
-            ///   spare marks    racing marks of a course mark's colour in another shape, so an instruction has to say which
-            /// Every buoy keeps clear of the legs, the marks, lines and start, the hazards and the landmarks; the course is
-            /// checked again with them all, and the ones nearest the legs go until it passes.
+            /// Course marks are not among them: they come with the task. Every buoy keeps clear of the start and the
+            /// landmarks, and one that would cut water off is left out.
             /// </summary>
             void PlaceNavMarks()
             {
@@ -30,22 +28,27 @@ namespace SailSim
                 nav.Run();
             }
 
-            uint NavSeed() { return Mix(_seed, 0x4E41564D + 7919 * (int)_setting + 104729 * (int)_template) ^ (uint)(_attempt * 0x2545F491); }
+            uint NavSeed() { return Mix(_seed, 0x4E41564D + 7919 * (int)_setting) ^ (uint)(_attempt * 0x2545F491); }
+
+            /// <summary>
+            /// Share of maps in IALA region B (the Americas, Japan: green to port going upstream). 0: every map is region A,
+            /// as in Germany (red to port). The number is still drawn, so another share leaves the rest of the map alone.
+            /// </summary>
+            const float RegionBShare = 0f;
 
             /// <summary>The map's IALA region, as PlaceNavMarks draws it (its stream's first draw), so all marks agree.</summary>
-            bool NavRegionB() { return new SmallRng(NavSeed()).Next01() < 0.3f; }
+            bool NavRegionB() { return new SmallRng(NavSeed()).Next01() < RegionBShare; }
 
             sealed class NavPlacer
             {
                 readonly Builder _b;
                 SmallRng _rng;
-                readonly float _n;
+                readonly float _n, _km2;
                 readonly List<MarkSpec> _added = new List<MarkSpec>();
-                readonly List<float> _addedLeg = new List<float>();   // distance from the legs, for dropping the nearest
                 readonly bool _regionB;
                 int _id;
 
-                // depth samples over the area round the course, and the distance to the shore
+                // depth samples over the map area, and the distance to the shore
                 const float Cell = 12f;
                 Rect _area;
                 int _w, _h;
@@ -56,7 +59,9 @@ namespace SailSim
                     _b = b;
                     _rng = rng;
                     _n = Mathf.Clamp01(b._p.navMarks);
-                    _regionB = _rng.Next01() < 0.3f;
+                    _km2 = b._km2;
+                    _area = b._area;
+                    _regionB = _rng.Next01() < RegionBShare;
                 }
 
                 float R(float a, float c) { return _rng.Range(a, c); }
@@ -71,91 +76,34 @@ namespace SailSim
                     return xs[xs.Length - 1];
                 }
 
+                /// <summary>How many of something: 'mean' per km2 at navMarks 1, the fraction by chance.</summary>
+                int Count(float mean)
+                {
+                    float m = mean * _n * _km2;
+                    int k = Mathf.FloorToInt(m);
+                    return k + (Chance(m - k) ? 1 : 0);
+                }
+
                 public void Run()
                 {
-                    StyleCourse();
                     Sample();
                     MapSetting st = _b._setting;
                     if (st == MapSetting.River) RiverLaterals();
-                    Narrows(st == MapSetting.River ? 0 : (Chance(0.7f * _n) ? (Chance(0.4f) ? 2 : 1) : 0));
+                    else Narrows(Count(1.2f));
                     Dangers();
-                    if (Chance(0.55f * _n)) SafeWater();
-                    if (st != MapSetting.Open && Chance(0.5f * _n)) SwimArea();
-                    if (Chance(0.4f * _n)) SingleSpecial();
-                    if (Chance((st == MapSetting.Open ? 0.35f : st == MapSetting.River ? 0.35f : 0.7f) * _n)) Moorings();
-                    if (st != MapSetting.River && Chance(0.6f * _n)) FishingFloats();
-                    if (st != MapSetting.Open && Chance(0.55f * _n)) ChannelPoles();
-                    Spares();
+                    SafeWater(Count(0.8f));
+                    if (st != MapSetting.Open) for (int k = Count(0.5f); k > 0; k--) SwimArea();
+                    for (int k = Count(0.6f); k > 0; k--) SingleSpecial();
+                    Moorings(Count(st == MapSetting.Open || st == MapSetting.River ? 0.5f : 1f));
+                    if (st != MapSetting.River) FishingFloats(Count(1.5f));
+                    if (st != MapSetting.Open) for (int k = Count(0.6f); k > 0; k--) ChannelPoles();
                     Commit();
-                }
-
-                // -------------------------------------------------------- the course marks
-
-                static readonly string[] RacingColours = { "yellow", "orange", "pink", "red", "green", "white", "blue" };
-                static readonly float[] RacingColourW = { 0.3f, 0.25f, 0.13f, 0.1f, 0.09f, 0.08f, 0.05f };
-                static readonly BuoyShape[] RacingShapes = { BuoyShape.Inflatable, BuoyShape.Cylinder, BuoyShape.Tetrahedron, BuoyShape.Sphere, BuoyShape.Cone };
-                static readonly float[] RacingShapeW = { 0.22f, 0.32f, 0.26f, 0.12f, 0.08f };
-
-                BuoyLook RacingLook(float scaleMin, float scaleMax)
-                {
-                    string c = Pick(RacingColours, RacingColourW);
-                    var l = new BuoyLook { shape = Pick(RacingShapes, RacingShapeW), colors = new[] { c }, scale = Mathf.Round(R(scaleMin, scaleMax) * 20f) / 20f };
-                    if (Chance(0.35f)) l.flag = c == "yellow" || c == "white" ? (Chance(0.5f) ? "red" : "blue") : (Chance(0.5f) ? "white" : "yellow");
-                    return l;
-                }
-
-                void StyleCourse()
-                {
-                    if (!Chance(0.45f + 0.5f * _n)) return;   // sometimes the classic yellow and orange marks
-                    RaceMapDefinition map = _b._map;
-                    var round = new List<MarkSpec>();
-                    var gates = new List<MarkSpec[]>();
-                    var pins = new List<MarkSpec>();
-                    foreach (CourseWaypoint wp in map.course)
-                    {
-                        MarkSpec a = map.FindMark(wp.markA);
-                        MarkSpec c = wp.IsLine ? map.FindMark(wp.markB) : null;
-                        if (wp.kind == WaypointKind.RoundPort || wp.kind == WaypointKind.RoundStarboard) { if (a != null && !round.Contains(a)) round.Add(a); }
-                        else if (wp.kind == WaypointKind.Gate) gates.Add(new[] { a, c });
-                        else
-                        {
-                            if (a != null && a.kind == MarkKind.StartPin && !pins.Contains(a)) pins.Add(a);
-                            if (c != null && c.kind == MarkKind.StartPin && !pins.Contains(c)) pins.Add(c);
-                        }
-                    }
-                    bool alike = Chance(0.55f);
-                    BuoyLook common = RacingLook(1f, 1.4f);
-                    bool numbered = Chance(0.3f);
-                    for (int i = 0; i < round.Count; i++)
-                    {
-                        BuoyLook l = alike ? common.Clone() : RacingLook(1f, 1.4f);
-                        if (numbered) l.number = (i + 1).ToString();
-                        round[i].look = l;
-                    }
-                    BuoyLook gate = Chance(0.5f) && !alike ? common.Clone() : RacingLook(0.9f, 1.3f);
-                    gate.number = null;
-                    foreach (MarkSpec[] g in gates)
-                        foreach (MarkSpec m in g) if (m != null) m.look = gate.Clone();
-                    BuoyLook pin = new BuoyLook
-                    {
-                        shape = Pick(new[] { BuoyShape.Sphere, BuoyShape.Inflatable, BuoyShape.Cylinder, BuoyShape.Can }, new[] { 0.35f, 0.3f, 0.2f, 0.15f }),
-                        colors = new[] { Pick(new[] { "orange", "yellow", "pink", "white", "red" }, new[] { 0.45f, 0.2f, 0.12f, 0.12f, 0.11f }) },
-                        scale = Mathf.Round(R(0.8f, 1.05f) * 20f) / 20f,
-                        flag = Chance(0.7f) ? Pick(new[] { "orange", "blue", "yellow", "red" }, new[] { 0.4f, 0.25f, 0.2f, 0.15f }) : null,
-                    };
-                    foreach (MarkSpec m in pins) m.look = pin.Clone();
                 }
 
                 // -------------------------------------------------------- the area, depths and shore distance
 
                 void Sample()
                 {
-                    RaceMapDefinition map = _b._map;
-                    float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
-                    foreach (MarkSpec m in map.marks) { x0 = Mathf.Min(x0, m.x); x1 = Mathf.Max(x1, m.x); z0 = Mathf.Min(z0, m.z); z1 = Mathf.Max(z1, m.z); }
-                    foreach (Vector2 s in map.startSlots) { x0 = Mathf.Min(x0, s.x); x1 = Mathf.Max(x1, s.x); z0 = Mathf.Min(z0, s.y); z1 = Mathf.Max(z1, s.y); }
-                    const float m0 = 260f;
-                    _area = Rect.MinMaxRect(x0 - m0, z0 - m0, x1 + m0, z1 + m0);
                     _w = Mathf.CeilToInt(_area.width / Cell);
                     _h = Mathf.CeilToInt(_area.height / Cell);
                     _depth = new float[_w * _h];
@@ -256,34 +204,18 @@ namespace SailSim
 
                 // -------------------------------------------------------- keeping clear
 
-                float LegDist(Vector2 p)
+                /// <summary>In the map area, clear of the start, every other buoy and the landmarks.</summary>
+                bool Free(Vector2 p, float r)
                 {
-                    CoursePlan plan = _b._plan;
-                    float best = float.MaxValue;
-                    for (int l = 0; l < plan.Legs; l++) best = Mathf.Min(best, SegDist(p, plan.points[l], plan.points[l + 1]));
-                    return best;
-                }
-
-                /// <summary>Clear of the legs, the course marks, lines and start, every other buoy, the hazards and landmarks.</summary>
-                bool Free(Vector2 p, float r, float minLeg, float minCourse = 30f)
-                {
-                    if (!_area.Contains(p)) return false;
-                    if (LegDist(p) < minLeg || _b.MarkClearanceRaw(p) < minCourse) return false;
+                    if (!_area.Contains(p) || _b.StartDistance(p) < 30f) return false;
                     RaceMapDefinition map = _b._map;
                     foreach (MarkSpec m in map.marks)
                         if ((m.Position - p).magnitude < r + BuoyLook.MarkRadius(m) + 4f) return false;
                     foreach (MarkSpec m in _added)
                         if ((m.Position - p).magnitude < r + BuoyLook.MarkRadius(m) + 4f) return false;
-                    foreach (RockClusterSpec rc in map.rockClusters) if ((rc.center - p).magnitude < rc.radius * 1.25f + r + 6f) return false;
-                    foreach (BarrelFieldSpec f in map.barrelFields)
-                        if ((f.center - p).magnitude < 0.5f * Mathf.Sqrt(f.across * f.across + f.depth * f.depth) + r + 10f) return false;
-                    foreach (WhirlpoolSpec wp in map.whirlpools) if ((wp.center - p).magnitude < wp.radius + r + 12f) return false;
-                    foreach (WhaleSpec wh in map.whales) if ((wh.center - p).magnitude < wh.loopRadius + r + 12f) return false;
-                    foreach (NpcRouteSpec n in map.npcRoutes) if (SegDist(p, n.a, n.b) < r + 14f) return false;
-                    foreach (BoostPickupSpec bp in map.boostPickups) if ((bp.position - p).magnitude < r + 8f) return false;
                     if (map.landmarks != null)
                         foreach (LandmarkSpec lm in map.landmarks)
-                            if ((new Vector2(lm.x, lm.z) - p).magnitude < lm.radius + r + 5f) return false;
+                            if (LandmarkGap(lm, p) < r + 5f) return false;
                     return true;
                 }
 
@@ -291,15 +223,14 @@ namespace SailSim
                 {
                     var m = new MarkSpec("nav-" + (++_id), kind, Mathf.Round(p.x * 10f) * 0.1f, Mathf.Round(p.y * 10f) * 0.1f, label) { look = look };
                     _added.Add(m);
-                    _addedLeg.Add(LegDist(p));
                     return m;
                 }
 
-                bool TryAdd(MarkKind kind, Vector2 p, BuoyLook look, string label, float minLeg, float dMin, float dMax = 1e6f, float minCourse = 30f)
+                bool TryAdd(MarkKind kind, Vector2 p, BuoyLook look, string label, float dMin, float dMax = 1e6f)
                 {
                     float d = Depth(p);
                     if (d < dMin || d > dMax) return false;
-                    if (!Free(p, look.Radius, minLeg, minCourse)) return false;
+                    if (!Free(p, look.Radius)) return false;
                     Add(kind, p, look, label);
                     return true;
                 }
@@ -325,7 +256,7 @@ namespace SailSim
                     bool red = l.colors[0] == "red";
                     if (numbered) l.number = (red ? _redNo : _greenNo).ToString();
                     string side = port ? "Port hand" : "Starboard hand";
-                    if (!TryAdd(port ? MarkKind.PortHand : MarkKind.StarboardHand, p, l, side + (numbered ? " " + l.number : ""), 9f, 3f, 1e6f, 28f)) return false;
+                    if (!TryAdd(port ? MarkKind.PortHand : MarkKind.StarboardHand, p, l, side + (numbered ? " " + l.number : ""), 3f)) return false;
                     if (numbered) { if (red) _redNo += 2; else _greenNo += 2; }
                     return true;
                 }
@@ -362,7 +293,7 @@ namespace SailSim
                     var line = new List<Vector2>(pts);
                     if (!upFirstToLast) line.Reverse();
                     float acc = R(0f, spacing), along = 0f;
-                    int placed = 0, maxPlaced = Mathf.RoundToInt(Mathf.Lerp(4f, 22f, _n));
+                    int placed = 0, maxPlaced = Mathf.RoundToInt(Mathf.Lerp(4f, 22f, _n) * Mathf.Max(1f, _b._half * 0.002f));
                     for (int i = 1; i < line.Count && placed < maxPlaced; i++)
                     {
                         Vector2 a = line[i - 1], b = line[i];
@@ -373,7 +304,7 @@ namespace SailSim
                         {
                             float t = (acc - along) / len;
                             Vector2 c = Vector2.Lerp(a, b, t);
-                            if (_area.Contains(c) && _b.CourseDistance(c) < 220f)
+                            if (_area.Contains(c))
                             {
                                 Vector2 left = -RightOf(u);
                                 // port side going upstream is the left bank; the starboard ones staggered by half a station
@@ -391,7 +322,7 @@ namespace SailSim
                 /// <summary>Pairs of lateral marks across narrow passages (between islands, into a bay).</summary>
                 void Narrows(int pairs)
                 {
-                    for (int p = 0, tries = 0; p < pairs && tries < 160; tries++)
+                    for (int p = 0, tries = 0; p < pairs && tries < 160 * pairs; tries++)
                     {
                         Vector2 c;
                         if (!RandomSpot(7f, 1e6f, 20f, 90f, out c, 20)) continue;
@@ -407,8 +338,8 @@ namespace SailSim
                         if (bestW < 40f || bestW > 190f) continue;
                         Vector2 along = RightOf(bestD);
                         if (Reach(c, along, 160f) < 160f || Reach(c, -along, 160f) < 160f) continue;
-                        // buoyage enters from the open side: towards the course
-                        Vector2 into = Vector2.Dot(along, _b._plan.points[0] - c) >= 0f ? along : -along;
+                        // buoyage enters from the open side
+                        Vector2 into = Vector2.Dot(along, _b.OpenSide(c, 0f)) >= 0f ? -along : along;
                         Vector2 portSide = -RightOf(into);
                         bool aIsPort = Vector2.Dot(bestD, portSide) > 0f;
                         Vector2 ea = c + bestD * Mathf.Max(6f, hitA - 8f), eb = c - bestD * Mathf.Max(6f, hitB - 8f);
@@ -436,9 +367,7 @@ namespace SailSim
 
                 void Dangers()
                 {
-                    RaceMapDefinition map = _b._map;
                     var dangers = new List<Vector3>();   // x, z, extent
-                    foreach (RockClusterSpec r in map.rockClusters) dangers.Add(new Vector3(r.center.x, r.center.y, r.radius * 1.25f));
                     for (int i = 0; i < _b._islands.Count; i++)
                     {
                         IslandSpec s = _b._islands[i];
@@ -447,24 +376,25 @@ namespace SailSim
                         if (role == Role.Groyne || role == Role.Sandbar) continue;
                         if (ext < 32f || role == Role.Rocks || role == Role.ShoreRock) dangers.Add(new Vector3(s.x, s.z, ext));
                     }
-                    int cardinals = 0, maxCardinals = Mathf.RoundToInt(Mathf.Lerp(1f, 5f, _n)), isolated = 0;
-                    // nearest the course first
-                    dangers.Sort((a, c) => _b.CourseDistance(new Vector2(a.x, a.y)).CompareTo(_b.CourseDistance(new Vector2(c.x, c.y))));
+                    int cardinals = 0, maxCardinals = Mathf.Max(1, Mathf.RoundToInt(Mathf.Lerp(1f, 6f, _n) * _km2));
+                    int isolated = 0, maxIsolated = Mathf.Max(1, Mathf.RoundToInt(2f * _km2));
+                    // in any order
+                    for (int i = dangers.Count - 1; i > 0; i--) { int j = RInt(0, i); Vector3 d = dangers[i]; dangers[i] = dangers[j]; dangers[j] = d; }
                     foreach (Vector3 dz in dangers)
                     {
                         Vector2 c = new Vector2(dz.x, dz.y);
-                        if (!_area.Contains(c) || _b.CourseDistance(c) > 260f) continue;
-                        if (dz.z < 14f && isolated < 2 && Chance(0.35f * _n))
+                        if (!_area.Contains(c)) continue;
+                        if (dz.z < 14f && isolated < maxIsolated && Chance(0.35f * _n))
                         {
                             BuoyLook l = BuoyLook.Danger(Chance(0.6f) ? BuoyShape.Pillar : BuoyShape.Spar);
                             l.scale = Mathf.Round(R(0.85f, 1.15f) * 20f) / 20f;
                             Vector2 off = Dir(R(0f, 360f));
-                            if (TryAdd(MarkKind.IsolatedDanger, c + off * (dz.z + R(3f, 6f)), l, "Isolated danger", 12f, 2f)) { isolated++; continue; }
+                            if (TryAdd(MarkKind.IsolatedDanger, c + off * (dz.z + R(3f, 6f)), l, "Isolated danger", 2f)) { isolated++; continue; }
                         }
                         if (cardinals >= maxCardinals || !Chance(0.7f * _n + 0.1f)) continue;
-                        // on the side of the danger the course is on: safe water there
-                        Vector2 toCourse = NearestCoursePoint(c) - c;
-                        int q = Mathf.RoundToInt(Mathf.Repeat(Bearing(toCourse), 360f) / 90f) % 4;
+                        // on the side of the danger the open water is on: safe water there
+                        Vector2 toOpen = _b.OpenSide(c, dz.z);
+                        int q = Mathf.RoundToInt(Mathf.Repeat(Bearing(toOpen), 360f) / 90f) % 4;
                         if (PlaceCardinal(c, dz.z, q)) cardinals++;
                         if (cardinals < maxCardinals && Chance(0.25f) && PlaceCardinal(c, dz.z, (q + (Chance(0.5f) ? 1 : 3)) % 4)) cardinals++;
                     }
@@ -479,39 +409,22 @@ namespace SailSim
                     for (int t = 0; t < 6; t++)
                     {
                         Vector2 p = c + Dir(quadrant * 90f + R(-25f, 25f)) * (ext + R(10f, 30f));
-                        if (TryAdd(k, p, l, label, 12f, 4f)) return true;
+                        if (TryAdd(k, p, l, label, 4f)) return true;
                     }
                     return false;
                 }
 
-                Vector2 NearestCoursePoint(Vector2 p)
-                {
-                    CoursePlan plan = _b._plan;
-                    Vector2 best = plan.points[0];
-                    float bd = float.MaxValue;
-                    for (int l = 0; l < plan.Legs; l++)
-                    {
-                        Vector2 a = plan.points[l], b = plan.points[l + 1], ab = b - a;
-                        float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(1e-6f, ab.sqrMagnitude));
-                        Vector2 q = a + t * ab;
-                        float d = (q - p).sqrMagnitude;
-                        if (d < bd) { bd = d; best = q; }
-                    }
-                    return best;
-                }
-
                 // -------------------------------------------------------- safe water, special marks
 
-                void SafeWater()
+                void SafeWater(int count)
                 {
-                    int count = Chance(0.3f * _n) ? 2 : 1;
-                    for (int k = 0, t = 0; k < count && t < 60; t++)
+                    for (int k = 0, t = 0; k < count && t < 60 * count; t++)
                     {
                         Vector2 p;
                         if (!RandomSpot(9f, 1e6f, 70f, 1e6f, out p, 10)) continue;
                         BuoyShape shape = Pick(new[] { BuoyShape.Sphere, BuoyShape.Pillar, BuoyShape.Spar }, new[] { 0.45f, 0.4f, 0.15f });
                         var l = new BuoyLook { shape = shape, colors = new[] { "red", "white" }, stripes = true, topmark = Chance(0.8f) ? BuoyTopmark.Ball : BuoyTopmark.None, topmarkColor = "red", scale = Mathf.Round(R(0.85f, 1.2f) * 20f) / 20f };
-                        if (TryAdd(MarkKind.SafeWater, p, l, "Safe water", 35f, 8f, 1e6f, 50f)) k++;
+                        if (TryAdd(MarkKind.SafeWater, p, l, "Safe water", 8f)) k++;
                     }
                 }
 
@@ -533,7 +446,7 @@ namespace SailSim
                         {
                             Vector2 q = p + tan * ((i - 0.5f * (n - 1)) * gap) + new Vector2(R(-2f, 2f), R(-2f, 2f));
                             var l = new BuoyLook { shape = shape, colors = new[] { "yellow" }, topmark = cross ? BuoyTopmark.Cross : BuoyTopmark.None, scale = scale };
-                            TryAdd(MarkKind.SpecialMark, q, l, "Special mark", 25f, 1.8f);
+                            TryAdd(MarkKind.SpecialMark, q, l, "Special mark", 1.8f);
                         }
                         if (_added.Count - before >= 2) return;
                         Drop(before);
@@ -549,16 +462,15 @@ namespace SailSim
                         BuoyShape shape = Pick(new[] { BuoyShape.Pillar, BuoyShape.Can, BuoyShape.Spar, BuoyShape.Sphere }, new[] { 0.4f, 0.3f, 0.15f, 0.15f });
                         var l = new BuoyLook { shape = shape, colors = new[] { "yellow" }, topmark = Chance(0.75f) ? BuoyTopmark.Cross : BuoyTopmark.None, scale = Mathf.Round(R(0.85f, 1.2f) * 20f) / 20f };
                         if (Chance(0.25f)) l.number = ((char)('A' + RInt(0, 5))).ToString();
-                        if (TryAdd(MarkKind.SpecialMark, p, l, "Special mark", 25f, 4f)) return;
+                        if (TryAdd(MarkKind.SpecialMark, p, l, "Special mark", 4f)) return;
                     }
                 }
 
                 // -------------------------------------------------------- moorings, floats, poles
 
-                void Moorings()
+                void Moorings(int fields)
                 {
-                    int fields = Chance(0.35f * _n) ? 2 : 1;
-                    for (int f = 0, t = 0; f < fields && t < 60; t++)
+                    for (int f = 0, t = 0; f < fields && t < 60 * fields; t++)
                     {
                         Vector2 p;
                         if (!RandomSpot(3f, 12f, 25f, 110f, out p, 10)) continue;
@@ -579,17 +491,16 @@ namespace SailSim
                                 Vector2 q = p + tan * ((i - 0.5f * (per - 1)) * gap + (r % 2) * 0.5f * gap) + outw * (r * gap) + new Vector2(R(-3f, 3f), R(-3f, 3f));
                                 var l = new BuoyLook { shape = BuoyShape.MooringBall, colors = new[] { colour }, scale = scale };
                                 if (numbered) l.number = no.ToString();
-                                if (TryAdd(MarkKind.Mooring, q, l, "Mooring", 30f, 2.5f, 14f)) no++;
+                                if (TryAdd(MarkKind.Mooring, q, l, "Mooring", 2.5f, 14f)) no++;
                             }
                         if (_added.Count - before >= 3) f++;
                         else Drop(before);
                     }
                 }
 
-                void FishingFloats()
+                void FishingFloats(int strings)
                 {
-                    int strings = RInt(1, Mathf.Max(1, Mathf.RoundToInt(3f * _n)));
-                    for (int s = 0, t = 0; s < strings && t < 60; t++)
+                    for (int s = 0, t = 0; s < strings && t < 60 * strings; t++)
                     {
                         Vector2 p;
                         if (!RandomSpot(4f, 1e6f, 20f, 400f, out p, 10)) continue;
@@ -602,7 +513,7 @@ namespace SailSim
                         for (int i = 0; i < n; i++)
                         {
                             var l = new BuoyLook { shape = BuoyShape.Float, colors = new[] { colour }, flag = flag, scale = Mathf.Round(R(0.9f, 1.4f) * 20f) / 20f };
-                            TryAdd(MarkKind.FishingFloat, p + d * (i * gap) + new Vector2(R(-3f, 3f), R(-3f, 3f)), l, "Fishing float", 25f, 3f);
+                            TryAdd(MarkKind.FishingFloat, p + d * (i * gap) + new Vector2(R(-3f, 3f), R(-3f, 3f)), l, "Fishing float", 3f);
                         }
                         if (_added.Count > before) s++;
                     }
@@ -627,7 +538,7 @@ namespace SailSim
                             BuoyLook l = withy ? new BuoyLook { shape = BuoyShape.Pole, colors = new[] { "brown" } }
                                                : new BuoyLook { shape = BuoyShape.Pole, colors = new[] { port != _regionB ? "red" : "green" }, topmark = port ? BuoyTopmark.Can : BuoyTopmark.Cone, region = _regionB ? "B" : "A" };
                             l.scale = Mathf.Round(R(0.85f, 1.2f) * 20f) / 20f;
-                            TryAdd(MarkKind.ChannelPole, q, l, "Channel pole", 15f, 0.6f, 3.6f, 30f);
+                            TryAdd(MarkKind.ChannelPole, q, l, "Channel pole", 0.6f, 3.6f);
                             // follow the depth contour
                             Vector2 tq = ShoreTangent(q);
                             if (tq == Vector2.zero) break;
@@ -640,65 +551,26 @@ namespace SailSim
                     }
                 }
 
-                // -------------------------------------------------------- spares
-
-                /// <summary>Racing marks the course does not use, in a course mark's colour but another shape.</summary>
-                void Spares()
-                {
-                    RaceMapDefinition map = _b._map;
-                    var seen = new List<string>();
-                    foreach (CourseWaypoint wp in map.course)
-                    {
-                        if (wp.kind != WaypointKind.RoundPort && wp.kind != WaypointKind.RoundStarboard) continue;
-                        MarkSpec m = map.FindMark(wp.markA);
-                        BuoyLook look = m != null ? BuoyLook.Of(m) : null;
-                        if (look == null || seen.Contains(look.colors[0])) continue;
-                        seen.Add(look.colors[0]);
-                        if (!Chance(0.5f * _n)) continue;
-                        for (int t = 0; t < 25; t++)
-                        {
-                            Vector2 p = m.Position + Dir(R(0f, 360f)) * R(60f, 220f);
-                            BuoyShape shape;
-                            do shape = Pick(RacingShapes, RacingShapeW); while (shape == look.shape);
-                            var l = new BuoyLook { shape = shape, colors = new[] { look.colors[0] }, scale = Mathf.Round(R(0.9f, 1.3f) * 20f) / 20f };
-                            if (TryAdd(MarkKind.RacingMark, p, l, "Racing mark", 30f, 6f, 1e6f, 50f)) break;
-                        }
-                    }
-                }
-
-                // -------------------------------------------------------- the course stays sailable
+                // -------------------------------------------------------- into the map
 
                 void Drop(int from)
                 {
                     _added.RemoveRange(from, _added.Count - from);
-                    _addedLeg.RemoveRange(from, _addedLeg.Count - from);
                 }
 
                 void Commit()
                 {
                     if (_added.Count == 0) return;
-                    Grid grid = _b._grid;
-                    bool[] before = grid.Snapshot();
-                    for (int round = 0; round < 6 && _added.Count > 0; round++)
+                    var keep = new List<MarkSpec>(_added);
+                    // all at once; if they cut water off, one by one, less those that do
+                    if (!_b.TryStamp(g => { foreach (MarkSpec m in _added) g.StampCircle(m.Position, MarkStampRadius(m.kind)); }))
                     {
-                        grid.Restore((bool[])before.Clone());
-                        foreach (MarkSpec m in _added) grid.StampCircle(m.Position, MarkStampRadius(m.kind));
-                        if (CheckCourse(grid, _b._field, _b._plan, _b._map.startSlots) == null) break;
-                        // drop the third nearest the legs (all of them in the last round)
-                        var order = new List<int>();
-                        for (int i = 0; i < _added.Count; i++) order.Add(i);
-                        order.Sort((a, c) => _addedLeg[a].CompareTo(_addedLeg[c]));
-                        int drop = round == 5 ? _added.Count : Mathf.Max(1, _added.Count / 3);
-                        var gone = new HashSet<int>(order.GetRange(0, drop));
-                        var keep = new List<MarkSpec>(); var keepLeg = new List<float>();
-                        for (int i = 0; i < _added.Count; i++) if (!gone.Contains(i)) { keep.Add(_added[i]); keepLeg.Add(_addedLeg[i]); }
-                        _added.Clear(); _added.AddRange(keep);
-                        _addedLeg.Clear(); _addedLeg.AddRange(keepLeg);
-                        if (_added.Count == 0) grid.Restore(before);
+                        keep.Clear();
+                        foreach (MarkSpec m in _added)
+                            if (_b.TryStamp(g => g.StampCircle(m.Position, MarkStampRadius(m.kind)))) keep.Add(m);
                     }
-                    if (_added.Count == 0) return;
                     var all = new List<MarkSpec>(_b._map.marks);
-                    all.AddRange(_added);
+                    all.AddRange(keep);
                     _b._map.marks = all.ToArray();
                 }
             }

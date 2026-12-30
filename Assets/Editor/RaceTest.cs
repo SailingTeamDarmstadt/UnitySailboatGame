@@ -245,6 +245,14 @@ namespace SailSim.EditorTools
         static void DrawHazards(RaceManager race, Color[] px, int n, System.Func<Vector2, Vector2Int> toPx, float mPerPx)
         {
             RaceMapDefinition map = race.Map;
+            if (map.landmarks != null)
+                foreach (LandmarkSpec s in map.landmarks)
+                    foreach (LandmarkPart p in s.parts)
+                    {
+                        Vector2[] o = LandmarkBuilder.Outline(p);
+                        for (int i = 0; i < o.Length; i++)
+                            Line(px, n, toPx(o[i]), toPx(o[(i + 1) % o.Length]), p.solid ? new Color(0.5f, 0.1f, 0.5f) : new Color(0.35f, 0.2f, 0.15f), 0.9f);
+                    }
             if (map.windPatches != null)
                 foreach (var w in map.windPatches)
                     Ring(px, n, toPx(w.center), w.radius / mPerPx, w.factor > 1f ? new Color(0.1f, 0.2f, 0.35f) : new Color(0.85f, 0.95f, 1f));

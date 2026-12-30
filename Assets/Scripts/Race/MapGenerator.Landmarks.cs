@@ -7,14 +7,11 @@ namespace SailSim
     {
         sealed partial class Builder
         {
-            // the landmarks' own stream: the course, islands and hazards are the same with and without them
+            // the landmarks' own stream: the islands are the same with and without them
             SmallRng _lr;
             List<LandmarkSpec> _lms;
             List<MarkSpec> _lmMarks;
-            List<int> _lmMarkOwner;     // index in _lms of the landmark each of _lmMarks belongs to
             readonly Dictionary<LandmarkKind, int> _lmCount = new Dictionary<LandmarkKind, int>();
-            Rect _lmArea;        // where shore landmarks go: round the course, as far as one sees from it
-            Rect _lmGrid;        // the check grid's area: solid things in it must leave the course sailable
 
             float LR(float a, float b) { return _lr.Range(a, b); }
             int LRInt(int a, int b) { return Mathf.Min(b, a + (int)(_lr.Next01() * (b - a + 1))); }
@@ -22,31 +19,23 @@ namespace SailSim
             int LSeed() { return (int)(_lr.NextU() & 0x7FFFFFFFu); }
             T LPick<T>(T[] a) { return a[Mathf.Min(a.Length - 1, (int)(_lr.Next01() * a.Length))]; }
 
-            /// <summary>How many of something: mean x the landmarks amount, the fraction by chance.</summary>
+            /// <summary>How many of something: mean per km2 x the landmarks amount, the fraction by chance.</summary>
             int LCount(float mean)
             {
-                float m = mean * _p.landmarks;
+                float m = mean * _p.landmarks * _km2;
                 int n = Mathf.FloorToInt(m);
                 return n + (LChance(m - n) ? 1 : 0);
             }
 
             /// <summary>Lighthouses, piers, fish farms, moored boats, ... on and by the shores, fitting the setting.
-            /// Drawn from a stream of its own; solid things in the water stay clear of the legs, marks and hazards, and
-            /// the course stays sailable round them.</summary>
+            /// Drawn from a stream of its own; solid things in the water stay clear of the start
+            /// and never cut water off.</summary>
             void PlaceLandmarks()
             {
                 _lr = new SmallRng(Mix(_seed, 0x4C4D4B + 977 * _attempt));
                 _lms = new List<LandmarkSpec>();
                 _lmMarks = new List<MarkSpec>();
-                _lmMarkOwner = new List<int>();
                 _lmCount.Clear();
-                Rect course = PointBounds(_plan.points);
-                _lmArea = Rect.MinMaxRect(course.xMin - 550f, course.yMin - 550f, course.xMax + 550f, course.yMax + 550f);
-                float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
-                foreach (MarkSpec m in _map.marks) { x0 = Mathf.Min(x0, m.x); x1 = Mathf.Max(x1, m.x); z0 = Mathf.Min(z0, m.z); z1 = Mathf.Max(z1, m.z); }
-                foreach (Vector2 s in _map.startSlots) { x0 = Mathf.Min(x0, s.x); x1 = Mathf.Max(x1, s.x); z0 = Mathf.Min(z0, s.y); z1 = Mathf.Max(z1, s.y); }
-                _lmGrid = Rect.MinMaxRect(x0 - 150f, z0 - 150f, x1 + 150f, z1 + 150f);
-
                 bool islands = _islands.Count > 0;
                 bool sandy = (_map.land != null && _map.land.kind == IslandKind.Sandy);
                 switch (_setting)
@@ -63,8 +52,10 @@ namespace SailSim
                         Repeat(LCount(2.5f), PlaceHouse);
                         Repeat(LCount(0.6f), PlaceBoathouse);
                         Repeat(LCount(sandy ? 1.2f : 0.3f), PlaceBeachHuts);
-                        Repeat(LCount(0.4f), PlaceTurbines);
-                        Repeat(LCount(0.8f), PlaceShip);
+                        Repeat(LCount(0.4f), () => PlaceTurbines(true));
+                        Repeat(LCount(0.4f / _km2), () => PlaceTurbines(false));
+                        Repeat(LCount(0.8f), () => PlaceShip(true));
+                        Repeat(LCount(0.8f / _km2), () => PlaceShip(false));
                         break;
                     case MapSetting.Lake:
                         Repeat(LCount(0.3f), PlaceLighthouse);
@@ -80,7 +71,8 @@ namespace SailSim
                         Repeat(LCount(sandy ? 1.0f : 0.25f), PlaceBeachHuts);
                         break;
                     case MapSetting.River:
-                        Repeat(Mathf.Min(2, LCount(1.3f)), PlaceBridge);
+                        Repeat(LCount(1.0f), () => PlaceBridge(true));
+                        Repeat(Mathf.Min(2, LCount(0.8f / _km2)), () => PlaceBridge(false));
                         Repeat(LCount(0.2f), PlaceBeacon);
                         Repeat(LCount(0.35f), PlaceMarina);
                         Repeat(LCount(1.5f), PlacePier);
@@ -103,8 +95,10 @@ namespace SailSim
                             Repeat(LCount(0.4f), PlaceBeachHuts);
                         }
                         Repeat(LCount(0.4f), PlaceFishFarm);
-                        Repeat(LCount(0.35f), PlaceTurbines);
-                        Repeat(LCount(0.6f), PlaceShip);
+                        Repeat(LCount(0.4f), () => PlaceTurbines(true));
+                        Repeat(LCount(0.35f / _km2), () => PlaceTurbines(false));
+                        Repeat(LCount(0.7f), () => PlaceShip(true));
+                        Repeat(LCount(0.6f / _km2), () => PlaceShip(false));
                         break;
                 }
 
@@ -115,123 +109,6 @@ namespace SailSim
                     all.AddRange(_lmMarks);
                     _map.marks = all.ToArray();
                 }
-            }
-
-            /// <summary><see cref="Check"/> of the map as it stands, with the land made ready once (the same answer).</summary>
-            string CheckMap()
-            {
-                if (_checkIslands != _map.islands)
-                {
-                    _checkIslands = _map.islands;
-                    _checkField = _landField != null ? new IslandManager.Field(_map.islands, _map.seabedDepth, _landField)
-                                                     : new IslandManager.Field(_map.islands, _map.seabedDepth, _map.land);
-                    _checkCells = new ShallowCells();
-                }
-                return CheckWith(_map, _checkField, Shallow, _checkCells);
-            }
-
-            IslandSpec[] _checkIslands;              // CheckMap's field and cell depths, while the islands stay these
-            IslandManager.Field _checkField;
-            ShallowCells _checkCells;
-
-            /// <summary>
-            /// The last word on the extras: the map must pass <see cref="Check"/> exactly as a user would run it (its
-            /// own grid, landmarks' solid parts included). The placements check on the generator's grid, which lies
-            /// a little differently, so a gap a cell wide can be open there and shut here. First, without any added
-            /// buoy: if that is blocked too, a shoal or a landmark is in the way, and the one that is goes (each tried
-            /// alone, the shoals first, then all of them). Then the added buoys come back, less the third nearest the
-            /// legs at a time, until it passes. Draws nothing, so a map that passes is unchanged.
-            /// </summary>
-            void KeepSailable(int marksBefore, int marksLandmarks, int marksShoals)
-            {
-                if (CheckMap() == null) return;
-                MarkSpec[] all = _map.marks;
-                var course = new List<MarkSpec>();
-                for (int i = 0; i < marksBefore; i++) course.Add(all[i]);
-                var lmMarks = new List<MarkSpec>(_lmMarks ?? new List<MarkSpec>());
-                var owner = new List<int>(_lmMarkOwner ?? new List<int>());
-                var lms = new List<LandmarkSpec>(_map.landmarks ?? new LandmarkSpec[0]);
-                var nav = new List<int>();
-                for (int i = marksShoals; i < all.Length; i++) nav.Add(i);
-
-                // the marks: the course's, the landmarks' still in, the shoals' still in, and these added buoys
-                System.Action<List<int>> setMarks = keepNav =>
-                {
-                    var marks = new List<MarkSpec>(course);
-                    for (int j = 0; j < lmMarks.Count; j++) if (owner[j] >= 0) marks.Add(lmMarks[j]);
-                    foreach (Shoal sh in _shoals) marks.AddRange(sh.marks);
-                    var rest = new List<int>(keepNav);
-                    rest.Sort();
-                    foreach (int i in rest) marks.Add(all[i]);
-                    _map.marks = marks.ToArray();
-                    var kept = new List<LandmarkSpec>();
-                    for (int k = 0; k < lms.Count; k++) if (lms[k] != null) kept.Add(lms[k]);
-                    _map.landmarks = kept.ToArray();
-                };
-                System.Action<int> dropLandmark = k =>
-                {
-                    lms[k] = null;
-                    for (int j = 0; j < owner.Count; j++) if (owner[j] == k) owner[j] = -1;
-                };
-
-                setMarks(new List<int>());
-                bool removed = false;
-                if (CheckMap() != null)
-                {
-                    removed = true;
-                    bool ok = false;
-                    for (int k = _shoals.Count - 1; k >= 0 && !ok; k--)
-                    {
-                        Shoal sh = _shoals[k];
-                        RemoveShoal(sh);
-                        setMarks(new List<int>());
-                        if (CheckMap() == null) ok = true;
-                        else { RestoreShoal(sh, k); setMarks(new List<int>()); }
-                    }
-                    for (int k = lms.Count - 1; k >= 0 && !ok; k--)
-                    {
-                        if (lms[k] == null) continue;
-                        LandmarkSpec keepLm = lms[k];
-                        var keepOwner = new List<int>(owner);
-                        dropLandmark(k);
-                        setMarks(new List<int>());
-                        if (CheckMap() == null) ok = true;
-                        else { lms[k] = keepLm; owner = keepOwner; setMarks(new List<int>()); }
-                    }
-                    for (int k = lms.Count - 1; k >= 0 && !ok; k--)
-                    {
-                        if (lms[k] == null) continue;
-                        dropLandmark(k);
-                        setMarks(new List<int>());
-                        if (CheckMap() == null) ok = true;
-                    }
-                    while (!ok && _shoals.Count > 0)
-                    {
-                        RemoveShoal(_shoals[_shoals.Count - 1]);
-                        setMarks(new List<int>());
-                        if (CheckMap() == null) ok = true;
-                    }
-                    if (!ok) return;      // the course itself (cannot happen: it was checked before any extra)
-                }
-
-                // the added buoys back, less the third nearest the legs at a time
-                var legDist = new Dictionary<int, float>();
-                foreach (int i in nav)
-                {
-                    float best = float.MaxValue;
-                    for (int l = 0; l < _plan.Legs; l++)
-                        best = Mathf.Min(best, SegDist(all[i].Position, _plan.points[l], _plan.points[l + 1]));
-                    legDist[i] = best;
-                }
-                nav.Sort((a, b) => legDist[a] != legDist[b] ? legDist[a].CompareTo(legDist[b]) : a.CompareTo(b));
-                if (!removed && nav.Count > 0) nav.RemoveRange(0, Mathf.Max(1, nav.Count / 3));   // all of them failed already
-                while (nav.Count > 0)
-                {
-                    setMarks(nav);
-                    if (CheckMap() == null) return;
-                    nav.RemoveRange(0, Mathf.Max(1, nav.Count / 3));
-                }
-                setMarks(nav);
             }
 
             static void Repeat(int n, System.Func<bool> place)
@@ -326,27 +203,36 @@ namespace SailSim
 
             // ------------------------------------------------------------ clearances and committing
 
+            /// <summary>
+            /// m from a landmark to a point. Most count as their circle; a bridge as its line (deck and ramps), a turbine as
+            /// its foot, so a river does not go without buoys and piers for 150 m round a bridge.
+            /// </summary>
+            static float LandmarkGap(LandmarkSpec s, Vector2 p)
+            {
+                if (s.kind == LandmarkKind.WindTurbine) return (s.Position - p).magnitude - 12f;
+                if (s.kind != LandmarkKind.Bridge) return (s.Position - p).magnitude - s.radius;
+                float best = float.MaxValue;
+                foreach (LandmarkPart q in s.parts)
+                {
+                    Vector2 d = Dir(q.heading) * (0.5f * q.length);
+                    best = Mathf.Min(best, SegDist(p, q.Position - d, q.Position + d) - 0.5f * q.width);
+                }
+                return best;
+            }
+
             bool ClearOfLandmarks(Vector2 c, float r, float gap)
             {
                 foreach (LandmarkSpec s in _lms)
-                    if ((s.Position - c).magnitude < s.radius + r + gap) return false;
+                    if (LandmarkGap(s, c) < r + gap) return false;
                 return true;
             }
 
-            /// <summary>A solid thing in the water: clear of the legs, the marks, the hazards and the other landmarks.</summary>
+            /// <summary>A solid thing in the water: in the map area, clear of the start, the buoys and the other landmarks.</summary>
             bool WaterClear(Vector2 c, float r)
             {
-                if (KeepClearance(c, r) < 8f) return false;
-                if (MarkClearance(c) < HazardMarkGap + r) return false;
+                if (!_area.Contains(c) || StartDistance(c) < r + StartRoom) return false;
                 foreach (MarkSpec m in _map.marks) if ((m.Position - c).magnitude < r + 20f) return false;
                 foreach (MarkSpec m in _lmMarks) if ((m.Position - c).magnitude < r + 12f) return false;
-                foreach (RockClusterSpec h in _map.rockClusters) if ((h.center - c).magnitude < 1.25f * h.radius + r + 15f) return false;
-                foreach (WhirlpoolSpec h in _map.whirlpools) if ((h.center - c).magnitude < h.radius + r + 25f) return false;
-                foreach (BarrelFieldSpec h in _map.barrelFields)
-                    if ((h.center - c).magnitude < 0.5f * Mathf.Sqrt(h.across * h.across + h.depth * h.depth) + r + 15f) return false;
-                foreach (WhaleSpec h in _map.whales) if ((h.center - c).magnitude < h.loopRadius + r + 25f) return false;
-                foreach (BoostPickupSpec h in _map.boostPickups) if ((h.position - c).magnitude < h.radius + r + 10f) return false;
-                foreach (NpcRouteSpec h in _map.npcRoutes) if (SegDist(c, h.a, h.b) < h.turnRadius * h.scale + r + 15f) return false;
                 return ClearOfLandmarks(c, r, 12f);
             }
 
@@ -363,24 +249,23 @@ namespace SailSim
                 return k.ToString();
             }
 
-            /// <summary>Adds a landmark (and its marks) if the course stays sailable round its solid parts.</summary>
+            /// <summary>Adds a landmark (and its marks), unless its solid parts cut water off.</summary>
             bool Commit(LandmarkSpec s, List<MarkSpec> marks = null)
             {
+                if (marks != null) foreach (MarkSpec m in marks) if (!_area.Contains(m.Position)) return false;
                 bool solid = false;
                 foreach (LandmarkPart p in s.parts) solid |= p.solid;
-                bool near = s.x + s.radius > _lmGrid.xMin && s.x - s.radius < _lmGrid.xMax && s.z + s.radius > _lmGrid.yMin && s.z - s.radius < _lmGrid.yMax;
-                if ((solid || marks != null) && near)
+                bool near = AreaDistance(s.Position) < s.radius;
+                if ((solid || marks != null) && near && !TryStamp(g =>
                 {
-                    bool[] before = _grid.Snapshot();
                     foreach (LandmarkPart p in s.parts)
                     {
-                        if (!p.solid) continue;
-                        if (p.round) _grid.StampCircle(p.Position, 0.5f * p.width + 2f);
-                        else _grid.StampRect(p.Position, Dir(p.heading), 0.5f * p.length + 2f, 0.5f * p.width + 2f);
+                        if (!p.solid && !p.keepClear) continue;
+                        if (p.round) g.StampCircle(p.Position, 0.5f * p.width + 2f);
+                        else g.StampRect(p.Position, Dir(p.heading), 0.5f * p.length + 2f, 0.5f * p.width + 2f);
                     }
-                    if (marks != null) foreach (MarkSpec m in marks) _grid.StampCircle(m.Position, MarkStampRadius(m.kind));
-                    if (CheckCourse(_grid, _field, _plan, _map.startSlots) != null) { _grid.Restore(before); return false; }
-                }
+                    if (marks != null) foreach (MarkSpec m in marks) g.StampCircle(m.Position, MarkStampRadius(m.kind));
+                })) return false;
                 int n;
                 _lmCount.TryGetValue(s.kind, out n);
                 _lmCount[s.kind] = ++n;
@@ -390,11 +275,7 @@ namespace SailSim
                 s.radius = Mathf.Ceil(s.radius);
                 if (s.seed == 0) s.seed = LSeed();
                 _lms.Add(s);
-                if (marks != null)
-                {
-                    _lmMarks.AddRange(marks);
-                    foreach (MarkSpec m in marks) _lmMarkOwner.Add(_lms.Count - 1);
-                }
+                if (marks != null) _lmMarks.AddRange(marks);
                 return true;
             }
 
@@ -453,7 +334,7 @@ namespace SailSim
                 Role r = _islandRole[i];
                 if (r == Role.Groyne || r == Role.Sandbar || r == Role.Coast || r == Role.Frame) return false;
                 IslandSpec s = _islands[i];
-                return s.radius <= maxRadius && _lmArea.Contains(new Vector2(s.x, s.z));
+                return s.radius <= maxRadius && _area.Contains(new Vector2(s.x, s.z));
             }
 
             /// <summary>The highest point found near an island's centre and its height.</summary>
@@ -492,7 +373,7 @@ namespace SailSim
                         float spread;
                         Ground(q, 3f, out spread);
                         if (top < 1.2f || top > 45f || spread > 3.5f) continue;
-                        if (!ClearOfLandmarks(q, 10f, 40f) || KeepClearance(q, 6f) < 0f) continue;
+                        if (!ClearOfLandmarks(q, 10f, 40f) || StartDistance(q) < 30f) continue;
                         pos = q; ground = top; ok = true;
                         n = (q - new Vector2(_islands[i].x, _islands[i].z)).sqrMagnitude > 1f ? (q - new Vector2(_islands[i].x, _islands[i].z)).normalized : Dir(LR(0f, 360f));
                     }
@@ -500,14 +381,14 @@ namespace SailSim
                 for (int t = 0; t < 10 && !ok; t++)
                 {
                     Vector2 p, nn;
-                    if (!FindShore(_lmArea, out p, out nn)) continue;
+                    if (!FindShore(_area, out p, out nn)) continue;
                     if (Exposure(p + nn * 6f) < 0.45f) continue;
                     for (float s = 8f; s <= 40f && !ok; s += 6f)
                     {
                         Vector2 q = p - nn * s;
                         float spread, g = Ground(q, 4f, out spread);
                         if (g < 1.2f || g > 30f || spread > 3f) continue;
-                        if (!ClearOfLandmarks(q, 10f, 40f) || KeepClearance(q, 6f) < 0f) continue;
+                        if (!ClearOfLandmarks(q, 10f, 40f) || StartDistance(q) < 30f) continue;
                         pos = q; ground = g; n = nn; ok = true;
                     }
                 }
@@ -566,12 +447,12 @@ namespace SailSim
                     if (!IslandUsable(i, 16f)) continue;
                     float top;
                     Vector2 q = IslandTop(_islands[i], out top);
-                    if (top < 0.5f || top > 14f || !ClearOfLandmarks(q, 3f, 30f) || KeepClearance(q, 3f) < 0f) continue;
+                    if (top < 0.5f || top > 14f || !ClearOfLandmarks(q, 3f, 30f) || StartDistance(q) < 30f) continue;
                     pos = q; baseY = top; onRock = ok = true;
                 }
                 for (int t = 0; t < 300 && !ok; t++)
                 {
-                    Vector2 q = RandIn(_lmArea);
+                    Vector2 q = RandIn(_area);
                     float y = Hgt(q);
                     if (y < -2.5f || y > -0.8f) continue;
                     if (!WaterClear(q, 3f)) continue;
@@ -594,7 +475,7 @@ namespace SailSim
             {
                 for (int t = 0; t < 8; t++)
                 {
-                    if (!FindShore(_lmArea, out p, out n)) continue;
+                    if (!FindShore(_area, out p, out n)) continue;
                     float bank = Hgt(p - n * 5f);
                     if (bank < 0.2f || bank > 3.5f) continue;
                     float e = Exposure(p + n * 6f);
@@ -660,21 +541,39 @@ namespace SailSim
                     float off = 0.5f * Wm + 0.5f * finger;
                     for (float z = 10f; z <= L - 1f; z += pitch)
                     {
-                        parts.Add(new LandmarkPart(1, p + n * z + t * (side * off), 0f, hd, 0.9f, finger, 0.35f, false) { heading = hd + 90f, length = finger, width = 0.9f });
+                        parts.Add(new LandmarkPart(1, p + n * z + t * (side * off), 0f, hd, 0.9f, finger, 0.35f, true) { heading = hd + 90f, length = finger, width = 0.9f });
                         float zb = z + 0.5f * pitch;
                         if (zb > L - 2f || !LChance(0.75f)) continue;
                         float bl = Mathf.Min(finger + LR(-1f, 2f), pitch * 2.6f);
                         bool sail = LChance(0.7f);
                         sails += sail ? 1 : 0; all++;
                         float bh = hd + 90f * side + (LChance(0.5f) ? 0f : 180f);
-                        parts.Add(new LandmarkPart(sail ? 2 : 3, p + n * zb + t * (side * (0.5f * Wm + 0.5f * bl + 0.3f)), 0f, bh, bl, 0.36f * bl, 1f, false));
+                        parts.Add(new LandmarkPart(sail ? 2 : 3, p + n * zb + t * (side * (0.5f * Wm + 0.5f * bl + 0.3f)), 0f, bh, bl, 0.36f * bl, 1f, true));
                     }
-                    // the fingers and boats on this side, as one solid block
-                    parts.Add(new LandmarkPart(9, p + n * (0.5f * L + 4f) + t * (side * (0.5f * Wm + 0.5f * finger + 1f)), 0f, hd, L - 6f, finger + 3f, 0f, true));
+                    // the berths on this side: boats can get in, but the generator and the bot keep out of them
+                    parts.Add(new LandmarkPart(9, p + n * (0.5f * L + 4f) + t * (side * (0.5f * Wm + 0.5f * finger + 1f)), 0f, hd, L - 6f, finger + 3f, 0f, false) { keepClear = true });
                 }
                 Finish(s, parts);
                 s.height = Mathf.Round(1.3f * finger * 1.25f);
                 return Commit(s);
+            }
+
+            /// <summary>
+            /// The side of a breakwater its harbour is on, seen from the foot to the tip: positive right, negative left. The one
+            /// with more land beside it (within 200 m); if equal, the one its outer arm (direction d) bends to.
+            /// </summary>
+            float HarbourSide(Vector2 foot, Vector2 tip, Vector2 d)
+            {
+                Vector2 u = (tip - foot).normalized, r = RightOf(u);
+                float len = (tip - foot).magnitude;
+                int land = 0;
+                for (float y = 5f; y <= len + 20f; y += 10f)
+                    for (float x = 5f; x <= 200f; x += 10f)
+                    {
+                        if (Hgt(foot + u * y + r * x) > 0f) land++;
+                        if (Hgt(foot + u * y - r * x) > 0f) land--;
+                    }
+                return land != 0 ? land : Vector2.Dot(d, r);
             }
 
             bool PlaceBreakwater()
@@ -692,7 +591,11 @@ namespace SailSim
                 if (!WaterRun(k, d2, l2, out depth) || depth < 2f) return false;
                 if (!WaterClear(p + d1 * (0.5f * l1), 0.5f * l1 + Ww) || !WaterClear(k + d2 * (0.5f * l2), 0.5f * l2 + Ww)) return false;
                 var s = NewSpec(LandmarkKind.Breakwater, k, Bearing(d1));
-                bool red = LChance(0.5f);
+                // the light's colour as for a harbour entrance in Germany: coming in from the sea, red to port, green to
+                // starboard. The harbour is on the side with more land; with it to the right (seen from the shore) the
+                // breakwater is passed to starboard. (The draw stays, so the other landmarks are as they were.)
+                LChance(0.5f);
+                bool red = HarbourSide(p, k + d2 * l2, d2) < 0f;
                 s.accent = red ? Red : Green;
                 s.main = LPick(new[] { new Color(0.48f, 0.47f, 0.45f), new Color(0.55f, 0.52f, 0.48f), new Color(0.42f, 0.4f, 0.38f) });
                 s.description = "breakwater with a " + (red ? "red" : "green") + " light";
@@ -717,7 +620,7 @@ namespace SailSim
                 bool lake = _setting == MapSetting.Lake;
                 for (int t = 0; t < 150; t++)
                 {
-                    Vector2 c = RandIn(_lmArea);
+                    Vector2 c = RandIn(_area);
                     if (Hgt(c) > (lake ? -6f : -9f)) continue;
                     float exp = Exposure(c);
                     if (exp > (_setting == MapSetting.Open ? 0.95f : 0.85f)) continue;   // near some shore
@@ -782,7 +685,7 @@ namespace SailSim
             {
                 for (int t = 0; t < 120; t++)
                 {
-                    Vector2 c = RandIn(_lmArea);
+                    Vector2 c = RandIn(_area);
                     float h = Hgt(c);
                     if (h > -2f || h < -14f) continue;
                     if (Shelter(c) < 6) continue;
@@ -846,7 +749,7 @@ namespace SailSim
                 for (int t = 0; t < 8; t++)
                 {
                     Vector2 p, n;
-                    if (!FindShore(_lmArea, out p, out n)) continue;
+                    if (!FindShore(_area, out p, out n)) continue;
                     Vector2 c = p - n * LR(30f, 110f);
                     float spread, g = Ground(c, 20f, out spread);
                     if (g < 1f || g > 30f || spread > 8f) continue;
@@ -919,7 +822,7 @@ namespace SailSim
                 for (int t = 0; t < 8; t++)
                 {
                     Vector2 p, n;
-                    if (!FindShore(_lmArea, out p, out n)) continue;
+                    if (!FindShore(_area, out p, out n)) continue;
                     Vector2 q = p - n * LR(14f, 70f);
                     float hd = Bearing(n) + LR(-15f, 15f) + (LChance(0.3f) ? 90f : 0f);
                     LandmarkPart hp = HousePart(q, hd, 0f);
@@ -972,7 +875,7 @@ namespace SailSim
             /// <summary>A row of beach huts above a sandy shore (sandy land, or a sandy island).</summary>
             bool PlaceBeachHuts()
             {
-                Rect area = _lmArea;
+                Rect area = _area;
                 if (_map.land == null || _map.land.kind != IslandKind.Sandy)
                 {
                     var sandy = new List<int>();
@@ -1012,17 +915,19 @@ namespace SailSim
 
             // ------------------------------------------------------------ the river's bridges
 
-            bool PlaceBridge()
+            /// <summary>Least height of a deck's top over the water, m: 1.6 m of deck, the 8.5 m mast and 3 m for the waves.</summary>
+            const float BridgeDeck = 13.1f;
+
+            /// <summary>A bridge over the river, in the map area (inside) or beyond it. Boats pass under every bridge.</summary>
+            bool PlaceBridge(bool inside)
             {
                 if (_rp == null) return false;
                 for (int t = 0; t < 30; t++)
                 {
-                    int i = LRInt(2, _rp.Length - 3);
+                    int i = inside ? LRInt(Mathf.Max(2, _r0), Mathf.Min(_rp.Length - 3, _r1)) : LRInt(2, _rp.Length - 3);
                     Vector2 c = _rp[i];
-                    float near = float.MaxValue;
-                    foreach (Vector2 q in _plan.points) near = Mathf.Min(near, (q - c).magnitude);
-                    if (near < 650f || near > 1700f) continue;
-                    if (KeepClearance(c, _rhw[i] + 60f) < 0f) continue;
+                    float beyond = AreaDistance(c);
+                    if (inside ? beyond > 0f : beyond < _rhw[i] + 60f || beyond > 1200f) continue;
                     Vector2 nrm = RNormal(i);
                     if (Hgt(c) > -1f) continue;
                     // the banks either side
@@ -1036,9 +941,9 @@ namespace SailSim
                     if (!fl || !fr) continue;
                     Vector2 mid = 0.5f * (bl + br), across = (bl - br).normalized;
                     float span = (bl - br).magnitude;
-                    if (span < 20f || !ClearOfLandmarks(mid, 0.5f * span + 70f, 30f)) continue;
+                    if (span < 20f) continue;
                     float gl = Mathf.Max(0f, Hgt(bl + across * 4f)), gr = Mathf.Max(0f, Hgt(br - across * 4f));
-                    float deck = Mathf.Max(gl, gr) + LR(5f, 11f);
+                    float deck = Mathf.Max(Mathf.Max(gl, gr) + LR(5f, 11f), LR(BridgeDeck, BridgeDeck + 3f));
                     float W = LR(8f, 14f);
                     float hd = Bearing(across);
                     var s = NewSpec(LandmarkKind.Bridge, mid, hd);
@@ -1047,22 +952,28 @@ namespace SailSim
                     s.accent = LPick(new[] { new Color(0.25f, 0.4f, 0.3f), new Color(0.45f, 0.47f, 0.5f), new Color(0.55f, 0.15f, 0.12f) });
                     s.description = s.variant == 1 ? "steel bridge" : s.variant == 2 ? "stone bridge" : "bridge";
                     var parts = new List<LandmarkPart> { new LandmarkPart(0, mid, deck, hd, span + 8f, W, 1.2f, false) };
-                    int piers = Mathf.FloorToInt(span / LR(35f, 60f));
+                    int piers = span < 70f ? 0 : Mathf.FloorToInt(span / LR(35f, 60f));      // a narrow river is spanned at one go
+                    bool ok = true;
                     for (int k = 1; k <= piers; k++)
                     {
                         Vector2 q = Vector2.Lerp(br, bl, k / (piers + 1f));
                         if (Hgt(q) > -0.5f) continue;
+                        ok &= StartDistance(q) >= 30f;
                         parts.Add(new LandmarkPart(1, q, deck, hd, LR(2.5f, 4f), LR(2.5f, 4f), 0f, true, true));
                     }
                     foreach (float side in new[] { 1f, -1f })
                     {
                         Vector2 bank = side > 0f ? bl + across * 4f : br - across * 4f;
                         Vector2 outw = across * side;
-                        float len = LR(35f, 60f);
-                        float far = Mathf.Max(0f, Hgt(bank + outw * len));
+                        // the ramp comes down at 1 in 8 or less, on land all the way
+                        float len = LR(35f, 60f), far = Mathf.Max(0f, Hgt(bank + outw * len));
+                        for (int n = 0; n < 12 && deck - far > len / 8f; n++) { len += 10f; far = Mathf.Max(0f, Hgt(bank + outw * len)); }
+                        for (float u = 0f; u <= len + 6f; u += 6f) ok &= Hgt(bank + outw * u) > 0.2f && ClearOfLandmarks(bank + outw * u, 0.5f * W, 10f);
                         parts.Add(new LandmarkPart(3, bank, deck, hd, 6f, W + 1f, 0f, false));
                         parts.Add(new LandmarkPart(2, bank + outw * (0.5f * len + 3f), deck, Bearing(-outw), len, W, far, false));
                     }
+                    for (float u = -0.5f * span; u <= 0.5f * span; u += 8f) ok &= ClearOfLandmarks(mid + across * u, 0.5f * W, 15f);
+                    if (!ok) continue;
                     Finish(s, parts);
                     s.height = Mathf.Round(deck + (s.variant == 1 ? 7f : 1.2f));
                     if (Commit(s)) return true;
@@ -1072,23 +983,24 @@ namespace SailSim
 
             // ------------------------------------------------------------ far out
 
-            bool PlaceTurbines()
+            /// <summary>A row of wind turbines in open water: 1 to 4 in the map area (inside), or 3 to 7 far out.</summary>
+            bool PlaceTurbines(bool inside)
             {
-                Rect course = PointBounds(_plan.points);
-                Vector2 cc = course.center;
                 for (int t = 0; t < 20; t++)
                 {
-                    Vector2 o = cc + Dir(LR(0f, 360f)) * LR(800f, 1700f);
-                    if (_map.land != null && _landField.LandWater(o.x, o.y) < 500f) continue;
+                    Vector2 o = inside ? RandIn(_area) : Dir(LR(0f, 360f)) * (_half + LR(400f, 1300f));
+                    float offshore = inside ? 120f : 300f, open = inside ? 0.7f : 1f;
+                    if (!inside && _map.land != null && _landField.LandWater(o.x, o.y) < 500f) continue;
                     Vector2 d = Dir(LR(0f, 180f));
-                    int want = LRInt(3, 7);
-                    float pitch = LR(320f, 450f), hub = LR(85f, 110f), rotor = LR(110f, 150f);
+                    int want = inside ? LRInt(1, 4) : LRInt(3, 7);
+                    float pitch = LR(320f, 450f), rotor = LR(110f, 150f), hub = Mathf.Max(LR(85f, 110f), 0.5f * rotor + 22f);   // the blades clear a mast
                     int placed = 0;
                     for (int i = 0; i < want; i++)
                     {
                         Vector2 q = o + d * ((i - 0.5f * (want - 1)) * pitch);
-                        if (Hgt(q) > -8f || KeepClearance(q, 80f) < 0f || MarkClearance(q) < 450f || !ClearOfLandmarks(q, 80f, 40f)) continue;
-                        if ((_map.land != null && _landField.LandWater(q.x, q.y) < 300f) || Exposure(q) < 1f) continue;   // well out, open water all round
+                        if (Hgt(q) > -8f || !ClearOfLandmarks(q, 80f, 40f)) continue;
+                        if (inside ? !WaterClear(q, 12f) : AreaDistance(q) < 150f) continue;
+                        if ((_map.land != null && _landField.LandWater(q.x, q.y) < offshore) || Exposure(q) < open) continue;   // well out, open water all round
                         var s = NewSpec(LandmarkKind.WindTurbine, q, _wind);
                         s.description = "wind turbine";
                         var parts = new List<LandmarkPart> { new LandmarkPart(0, q, 0f, _wind, rotor, 6.6f, hub, true, true) };
@@ -1102,18 +1014,20 @@ namespace SailSim
                 return false;
             }
 
-            bool PlaceShip()
+            /// <summary>A ship at anchor in deep water, bow to the wind: in the map area (inside) or far out.</summary>
+            bool PlaceShip(bool inside)
             {
-                Rect course = PointBounds(_plan.points);
-                Vector2 cc = course.center;
                 for (int t = 0; t < 30; t++)
                 {
-                    Vector2 c = cc + Dir(LR(0f, 360f)) * LR(700f, 1900f);
-                    if (_map.land != null && _landField.LandWater(c.x, c.y) < 350f) continue;
+                    Vector2 c = inside ? RandIn(_area) : Dir(LR(0f, 360f)) * (_half + LR(250f, 1450f));
+                    if (!inside && _map.land != null && _landField.LandWater(c.x, c.y) < 350f) continue;
                     float L = LR(110f, 210f), B = L * LR(0.14f, 0.17f);
                     float hd = _wind + LR(-15f, 15f);
-                    if (Hgt(c) > -10f || KeepClearance(c, 0.5f * L + 60f) < 0f || MarkClearance(c) < 400f || !ClearOfLandmarks(c, 0.5f * L, 60f)) continue;
+                    if (Hgt(c) > -10f || !ClearOfLandmarks(c, 0.5f * L, 60f)) continue;
+                    if (inside ? !WaterClear(c, 0.5f * L) : AreaDistance(c) < 0.5f * L + 40f) continue;
                     bool deep = true;
+                    // in the area: room for a boat all round it (and for the ship to lie to her anchor)
+                    if (inside) for (int k = 0; k < 16 && deep; k++) for (float u = 0.2f; u < 1.1f && deep; u += 0.4f) deep = Hgt(c + Dir(k * 22.5f) * (u * (0.5f * L + 25f))) < -Shallow;
                     for (int k = -1; k <= 1 && deep; k += 2) deep = Hgt(c + Dir(hd) * (0.5f * L * k)) < -8f;
                     if (!deep) continue;
                     int v = LPick(new[] { 0, 0, 0, 1, 1, 2 });

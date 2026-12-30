@@ -741,55 +741,79 @@ def test_bot_buoys(url, args):
         c.close()
 
 
+def clear_course(land, start):
+    """A start line, a mark and a finish line in the open water of a land grid near start: (sequence, marks, boat, heading), or None."""
+    def wet(e, n):
+        j, i = int((e - land["east"]) // land["cell"]), int((n - land["north"]) // land["cell"])
+        return 0 <= i < land["rows"] and 0 <= j < land["cols"] and land["mask"][i][j] == "0"
+    for r in range(0, 400, 40):
+        for k in range(24):
+            a = math.radians(k * 15)
+            c = (start[0] + r * math.sin(a), start[1] + r * math.cos(a))
+            for h in range(0, 360, 30):
+                u = (math.sin(math.radians(h)), math.cos(math.radians(h)))
+                v = (u[1], -u[0])
+                at = lambda x, y: (c[0] + u[0] * x + v[0] * y, c[1] + u[1] * x + v[1] * y)
+                if all(wet(*at(x, y)) for x in range(-60, 201, 10) for y in range(-50, 51, 10)):
+                    marks = {"s1": at(0, 30), "s2": at(0, -30), "m1": at(160, 0), "f1": at(60, 45), "f2": at(60, 5)}
+                    return {n: {"east": round(p[0], 1), "north": round(p[1], 1)} for n, p in marks.items()}, at(-40, 0), h
+    return None
+
+
 def test_generated(url, args):
-    """Scenario 'generated': MapGenerator maps follow the load's seed or options.generator.seed; the bot sails one."""
+    """Scenario 'generated': a map without a course that follows the load's seed or options.generator.seed; a task put in it."""
     c = Client(url)
     try:
         c.hello()
         c.error({"type": "load", "scenario": "sprint", "options": {"generator": {}}}, "bad_request", validate=True)
-        c.error({"type": "load", "scenario": "generated", "options": {"generator": {"turbo": 1}}}, "unsupported", validate=True)
+        for old in ("turbo", "template", "hazards", "variety"):
+            c.error({"type": "load", "scenario": "generated", "options": {"generator": {old: 1}}}, "unsupported", validate=True)
         c.error({"type": "load", "scenario": "generated", "options": {"generator": {"islands": 2}}}, "bad_request", validate=True)
-        gen = {"template": "triangle", "islands": 0.6, "hazards": 0.3}
-        a = c.ok({"type": "load", "scenario": "generated", "seed": 4, "options": {"generator": gen}}, "loaded")
-        b = c.ok({"type": "load", "scenario": "generated", "seed": 4, "options": {"generator": gen}}, "loaded")
-        check(a["scenario"] == "generated" and a["course"] is not None, "loaded a generated course")
-        ins = a.get("instruction")
-        check(ins is not None and ins["text"] and len(ins["paraphrases"]) == 5, "loaded.instruction with paraphrases")
-        check(len(ins["steps"]) == len(a["course"]["sequence"]), "one instruction step per course element")
-        check(all(p != ins["text"] for p in ins["paraphrases"]), "paraphrases differ from the canonical text")
-        check(a["course"] == b["course"] and a["land"] == b["land"] and a["hazards"] == b["hazards"], "same seed, same map")
-        d = c.ok({"type": "load", "scenario": "generated", "seed": 5, "options": {"generator": gen}}, "loaded")
-        check(d["course"] != a["course"], "another seed, another map")
-        e = c.ok({"type": "load", "scenario": "generated", "seed": 99, "options": {"generator": dict(gen, seed=4)}}, "loaded")
-        check(e["course"] == a["course"], "options.generator.seed fixes the map whatever the load's seed")
-        check(e["instruction"] == a["instruction"], "same map, same instruction")
-        sprint = c.ok({"type": "load", "scenario": "sprint"}, "loaded")
-        check(sprint["instruction"] is not None, "a built-in map has an instruction too")
-        # an inline scenario on a generated world: the world's islands, the scenario's buoys, no course
-        def land_cells(g):
-            return {(round(g["east"] + j * g["cell"]), round(g["north"] + i * g["cell"]))
-                    for i, row in enumerate(g["mask"]) for j, ch in enumerate(row) if ch == "1"}
-        world = c.ok({"type": "load", "scenario": "generated", "options": {"generator": {"seed": 9, "hazards": 0}}}, "loaded")
-        inline = {"map": "generated", "boat": {"east": 0, "north": 0}, "wind": {"direction": 90, "speed": 6},
-                  "waypoints": [{"east": 0, "north": 100}],
-                  "buoys": [{"east": 40, "north": 120, "color": "red"}, {"east": -60, "north": 150, "color": "blue"}]}
-        task = c.ok({"type": "load", "scenario": inline, "options": {"generator": {"seed": 9, "hazards": 0}}}, "loaded")
-        check(task["course"] is None and len(task["buoys"]) == 2, f"inline on generated: buoys {task['buoys']}")
-        shared = land_cells(world["land"]) & land_cells(task["land"])
-        both = {k for k in land_cells(task["land"]) if world["land"]["east"] <= k[0] < world["land"]["east"] + world["land"]["cols"] * 4
-                and world["land"]["north"] <= k[1] < world["land"]["north"] + world["land"]["rows"] * 4}
-        check(shared == both, "inline on generated: the same islands as the generated map")
-        c.error({"type": "load", "scenario": dict(inline, map="sprint"), "options": {"generator": {"seed": 9}}},
-                "bad_request", validate=True)
-        c.ok({"type": "load", "scenario": "generated", "seed": 4, "boats": [{"id": "bot", "controller": "builtin"}],
-              "options": {"generator": gen}}, "loaded")
+        c.error({"type": "load", "scenario": "generated", "options": {"generator": {"area_size": 100}}}, "bad_request", validate=True)
+        def load(seed, gen, scenario="generated", **more):
+            return c.ok(dict({"type": "load", "scenario": scenario, "seed": seed, "options": dict({"generator": gen}, **more.pop("options", {}))}, **more), "loaded")
+        same = lambda x, y: all(x[k] == y[k] for k in ("land", "buoys", "landmarks", "features", "area"))
+        gen = {"setting": "coast", "islands": 0.6}
+        a, b = load(4, gen), load(4, gen)
+        check(a["course"] is None and "instruction" not in a and a["hazards"] == [], "a generated map has no course and no hazards")
+        check(same(a, b), "same seed, same map")
+        check(not same(load(5, gen), a), "another seed, another map")
+        check(same(load(99, dict(gen, seed=4)), a), "options.generator.seed fixes the map whatever the load's seed")
+        area, land = a["area"], a["land"]
+        check((area["east"], area["north"], area["size"]) == (-500, -500, 1000), f"map area {area}")
+        check((land["east"], land["north"], land["cols"], land["rows"]) == (-500, -500, 250, 250), "the land grid is the map area")
+        check(all(abs(m["east"]) <= 500 and abs(m["north"]) <= 500 for m in a["buoys"]), "all buoys in the map area")
+        big = load(4, dict(gen, area_size=1600))
+        check(big["area"]["size"] == 1600 and big["land"]["cols"] == 400, "options.generator.area_size")
+        # eight boats start in open water, in the wind asked for
+        load(4, gen, boats=[{"id": f"b{i}"} for i in range(8)], options={"wind_speed": 6.5, "wind_direction": 120})
+        obs = c.ok({"type": "reset"}, "observe")
+        check(abs(obs["wind"]["direction"] - 120) < 25 and 4 < obs["wind"]["speed"] < 9, f"wind as asked, got {obs['wind']}")
+        for me in obs["boats"].values():
+            row = land["mask"][int((me["north"] - land["north"]) // 4)]
+            check(row[int((me["east"] - land["east"]) // 4)] == "0", "a boat starts in open water")
+        c.ok({"type": "step", "seconds": 5.0}, "observe")
+        # a task in it: the same map, the scenario's buoys and course besides its own, and the bot sails it
+        me = obs["boats"]["b0"]
+        found = clear_course(land, (me["east"], me["north"]))
+        check(found is not None, "room for a course")
+        marks, boat, heading = found
+        turn = {"round": "m1", "side": "port"}
+        inline = {"map": "generated", "boat": {"east": round(boat[0], 1), "north": round(boat[1], 1)},
+                  "wind": {"direction": (heading + 90) % 360, "speed": 7},
+                  "waypoints": [[marks["m1"]["east"], marks["m1"]["north"]]],
+                  "course": {"marks": marks, "sequence": [{"start": ["s1", "s2"], "time": 5}, turn, {"finish": ["f1", "f2"]}]}}
+        task = load(77, dict(gen, seed=4), scenario=inline, boats=[{"id": "bot", "controller": "builtin"}])
+        check(task["land"] == land and task["buoys"] == a["buoys"], "a task's map is the generated map")
+        check(len(task["course"]["sequence"]) == 3, "the task's course")
         obs = c.ok({"type": "reset"}, "observe")
         while obs["time"] < args.timeout and not obs["boats"]["bot"]["race"]["finished"]:
             obs = c.ok({"type": "step", "seconds": 1.0}, "observe")
         r = obs["boats"]["bot"]["race"]
-        check(r["finished"], f"the bot finished the generated course (next {r['next']}, passed {r['passed']})")
-        n = len(a["course"]["sequence"])
-        return f"bot finished generated map 4 ({n} course elements) at {r['passed'][-1]:.1f} s"
+        check(r["finished"], f"the bot finished the task's course (next {r['next']}, passed {r['passed']})")
+        c.error({"type": "load", "scenario": dict(inline, map="sprint"), "options": {"generator": {"seed": 9}}},
+                "bad_request", validate=True)
+        return f"map 4 the same by name and under a task; the bot finished the task's course at {r['passed'][-1]:.1f} s"
     finally:
         c.close()
 

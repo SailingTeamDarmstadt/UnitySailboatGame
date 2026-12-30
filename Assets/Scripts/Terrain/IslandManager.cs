@@ -92,6 +92,7 @@ namespace SailSim
             public float cx, cz;        // centre
             public float radius;        // mean waterline radius R
             public float height;        // peak scale H
+            public float scarp;         // height of a tilted island's crest (IslandSpec.scarp), 0: not tilted
             public float submerge;      // the whole surface lies this much lower (a shoal), 0 for an island
             public float shelf;         // width of the shelving zone outside the coast (m)
             public float reach;         // beyond this distance from centre the island contributes nothing
@@ -447,6 +448,7 @@ namespace SailSim
                 float mx = ca * s.radius / s.mixScale + s.noz, mz = sa * s.radius / s.mixScale + s.nox;
                 c = S(0.4f, 0.6f, ValueNoise(mx, mz, s.noiseSeed + 23));
             }
+            if (s.scarp > 0f) c = S(-0.1f, 0.4f, ca);     // cliffs on the scarp side only
 
             float e = r - d;
             if (s.bands > 0)
@@ -496,6 +498,29 @@ namespace SailSim
             {
                 float dn = 0.6f + 0.8f * ValueNoise(ca * s.radius / 25f + s.nox, sa * s.radius / 25f + s.noz, s.noiseSeed + 24);
                 hb += s.duneH * dn * S(0.55f * bw, bw + 2f, e) * (1f - 0.6f * S(bw + 5f, bw + 16f, e));
+            }
+            if (s.scarp > 0f)
+            {
+                // a tilted block: the ground climbs from the gentle side's beach to a crest at the brink of the cliffs,
+                // lower towards both ends
+                float q = across / s.radius, al = along / s.radius;
+                float n1 = ValueNoise(dx / 26f + s.nox, dz / 26f + s.noz, s.noiseSeed + 50);
+                float n2 = 1f - Mathf.Abs(2f * ValueNoise(dx / 13f + s.noz, dz / 13f + s.nox, s.noiseSeed + 51) - 1f);
+                float up = Mathf.Clamp01((q + 1f) / 1.85f);
+                float crest = s.scarp * Mathf.Pow(up, 1.5f) * Mathf.Clamp01(1f - 0.7f * al * al)
+                    * (0.8f + 0.3f * n1 + 0.15f * (n2 - 0.5f) * up);
+                float face = 1f;
+                if (s.bands > 0)
+                {
+                    face = 0f;
+                    for (int k = 0; k < s.bands; k++)
+                    {
+                        float rec = k == 0 ? 0f : s.recAmp * Blocky(px / s.recScale + s.nox + 7.3f * k, pz / s.recScale + s.noz - 4.1f * k, s.noiseSeed + 40 + 3 * k);
+                        face += s.bandH[k] * Rise((e - s.bandP[k] - rec) / s.cliffW);
+                    }
+                }
+                float gentle = hb + crest * S(0f, 0.5f * s.radius, e);
+                return gentle + (crest * face - gentle) * c;
             }
             float xc = e / s.cliffW;
             // the cliff is higher on some stretches of coast than others
@@ -873,6 +898,7 @@ namespace SailSim
                 isl.cz = sp.z;
                 isl.radius = R;
                 isl.height = Mathf.Max(0.5f, sp.height);
+                isl.scarp = Mathf.Max(0f, sp.scarp);
                 isl.submerge = Mathf.Max(0f, sp.submerge);
                 isl.shelf = (60f + 0.8f * R) * Mathf.Max(0.2f, sp.shelfScale);
                 // up to 1 as before; beyond (up to 3) the low harmonics grow most: bays and headlands, not spikes

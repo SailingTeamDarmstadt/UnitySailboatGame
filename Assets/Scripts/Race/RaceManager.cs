@@ -393,6 +393,7 @@ namespace SailSim
         {
             if (Map == null) return new Rect(-300f, -300f, 600f, 600f);
             float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
+            if (Map.areaSize > 0f) { Rect a = Map.Area; x0 = a.xMin; z0 = a.yMin; x1 = a.xMax; z1 = a.yMax; }   // a generated map: its area
             for (int i = 0; i < Map.marks.Length; i++)
             {
                 x0 = Mathf.Min(x0, Map.marks[i].x); x1 = Mathf.Max(x1, Map.marks[i].x);

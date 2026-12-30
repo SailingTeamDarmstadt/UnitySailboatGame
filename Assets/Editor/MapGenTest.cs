@@ -9,13 +9,14 @@ using Debug = UnityEngine.Debug;
 namespace SailSim.EditorTools
 {
     /// <summary>
-    /// Batch check of <see cref="MapGenerator"/> (edit mode, no scene): generates many seeds per template,
-    /// checks each map is deterministic and passes <see cref="MapGenerator.Check"/>, and logs attempts,
-    /// time and contents ("MAPGEN ..." lines). Draws a chart of the first maps of each template to
-    /// Logs/MapGen/ (land, shallows, course, hazards). Also checks the hand-made maps pass the same check.
+    /// Batch check of <see cref="MapGenerator"/> (edit mode, no scene): generates many seeds per setting, checks each map
+    /// is deterministic and passes <see cref="MapGenerator.Check"/>, and logs attempts, time and contents ("MAPGEN ..."
+    /// lines). Draws a chart of the first maps of each setting to Logs/MapGen/ (land, shallows, buoys, landmarks, start).
+    /// Also checks the hand-made maps and prints a hash of their terrain, to show a change leaves them as they were.
     ///
     ///   Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Run \
-    ///     [-mapgen-count 50] [-mapgen-charts 4] [-mapgen-setting open|lake|river|coast] [-mapgen-islands 0.5] [-mapgen-hazards 0.5] -logFile mapgen.log
+    ///     [-mapgen-count 50] [-mapgen-charts 4] [-mapgen-setting open|lake|river|coast] [-mapgen-area 1000] [-mapgen-islands 0.5] \
+    ///     [-mapgen-landmarks 0.5] [-mapgen-shoals 0.5] [-mapgen-navmarks 0.5] -logFile mapgen.log
     ///   grep '^MAPGEN' mapgen.log
     /// </summary>
     public static class MapGenTest
@@ -27,66 +28,40 @@ namespace SailSim.EditorTools
 
         public static void Run() { Execute(true); }
 
-        /// <summary>
-        /// One hash per map (4 templates x count seeds x the given densities, no hazards) to Logs/MapGen/fingerprint.txt:
-        /// compare two runs to prove a change leaves existing maps as they were.
-        ///   Unity -batchmode -quit -projectPath . -executeMethod SailSim.EditorTools.MapGenTest.Fingerprint [-mapgen-count 100] [-mapgen-variety 0]
-        /// </summary>
-        public static void Fingerprint()
-        {
-            int count = (int)Arg("-mapgen-count", 100);
-            float variety = Arg("-mapgen-variety", 0f);
-            float looks = Arg("-mapgen-looks", 0f);
-            Directory.CreateDirectory(OutDir);
-            var sb = new System.Text.StringBuilder();
-            CourseTemplate[] templates = { CourseTemplate.WindwardLeeward, CourseTemplate.Triangle, CourseTemplate.Slalom, CourseTemplate.Random };
-            foreach (float islands in new[] { 0.5f, 0.75f, 1f })
-                foreach (CourseTemplate t in templates)
-                    for (int seed = 0; seed < count; seed++)
-                    {
-                        var p = new MapGenParams { template = t, islands = islands, variety = variety, looks = looks, hazards = 0f };
-                        // the islands' newer fields at their defaults (warp 0, kind Classic, lookSeed 0) and an empty land are left out,
-                        // so maps compare by their old values
-                        RaceMapDefinition gm = MapGenerator.Generate(seed, p);
-                        string json = JsonUtility.ToJson(gm).Replace(",\"warp\":0.0", "").Replace(",\"kind\":0,\"lookSeed\":0", "");
-                        if (gm.land == null || (gm.land.basins.Length == 0 && gm.land.channels.Length == 0 && gm.land.seas.Length == 0))
-                            json = System.Text.RegularExpressions.Regex.Replace(json, ",\"land\":\\{.*\"seas\":\\[\\]\\}", "");
-                        using (var sha = System.Security.Cryptography.SHA1.Create())
-                            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2} {3}", islands, MapGenParams.TemplateName(t), seed,
-                                BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(json))).Replace("-", "")));
-                    }
-            string path = Path.Combine(OutDir, "fingerprint.txt");
-            File.WriteAllText(path, sb.ToString());
-            Log("fingerprint " + path + " maps=" + (3 * templates.Length * count));
-        }
-
         static void Execute(bool batch)
         {
             int count = (int)Arg("-mapgen-count", 50);
             int charts = (int)Arg("-mapgen-charts", 4);
-            float islands = Arg("-mapgen-islands", 0.5f);
-            float variety = Arg("-mapgen-variety", 0f);
-            float looks = Arg("-mapgen-looks", 0f);
-            float hazards = Arg("-mapgen-hazards", 0.5f);
-            MapSetting setting = MapSetting.Open;
+            MapSetting[] settings = { MapSetting.Open, MapSetting.Lake, MapSetting.River, MapSetting.Coast };
             string settingName = StrArg("-mapgen-setting");
-            if (settingName != null && !MapGenParams.TryParseSetting(settingName, out setting)) Log("unknown setting '" + settingName + "', using open");
-            string tag = setting == MapSetting.Open ? "" : MapGenParams.SettingName(setting) + "_";
+            if (settingName != null)
+            {
+                MapSetting only;
+                if (MapGenParams.TryParseSetting(settingName, out only)) settings = new[] { only };
+                else Log("unknown setting '" + settingName + "', using all");
+            }
             Directory.CreateDirectory(OutDir);
             int failures = 0;
 
-            foreach (var pair in new[] { new { name = "sprint", map = RaceMaps.Sprint() }, new { name = "archipelago", map = RaceMaps.Archipelago() } })
+            foreach (var pair in new[] { new { name = "sprint", map = RaceMaps.Sprint() }, new { name = "archipelago", map = RaceMaps.Archipelago() },
+                                          new { name = "harbour", map = RaceMaps.Harbour() } })
             {
                 string why = MapGenerator.Check(pair.map);
-                Log("handmade " + pair.name + " check=" + (why ?? "ok"));
+                if (why != null) failures++;
+                Log("handmade " + pair.name + " check=" + (why ?? "ok") + " terrain=" + TerrainHash(pair.map));
             }
 
-            CourseTemplate[] templates = { CourseTemplate.WindwardLeeward, CourseTemplate.Triangle, CourseTemplate.Slalom, CourseTemplate.Random };
-            foreach (CourseTemplate t in templates)
+            foreach (MapSetting setting in settings)
             {
-                var p = new MapGenParams { template = t, setting = setting, islands = islands, variety = variety, looks = looks, hazards = hazards };
+                string name = MapGenParams.SettingName(setting);
+                var p = new MapGenParams
+                {
+                    setting = setting, areaSize = Arg("-mapgen-area", 1000f), islands = Arg("-mapgen-islands", 0.5f), landmarks = Arg("-mapgen-landmarks", 0.5f),
+                    shoals = Arg("-mapgen-shoals", 0.5f), navMarks = Arg("-mapgen-navmarks", 0.5f),
+                };
                 double totalMs = 0, maxMs = 0;
-                int totalAttempts = 0, maxAttempts = 0, fallbacks = 0, islandsSum = 0, hazardsSum = 0;
+                var big = new int[6];          // bridges, turbines, ships: in the map area, outside it
+                int totalAttempts = 0, maxAttempts = 0, fallbacks = 0, islands = 0, landmarks = 0, buoys = 0, shoals = 0, features = 0;
                 for (int seed = 0; seed < count; seed++)
                 {
                     var sw = Stopwatch.StartNew();
@@ -96,38 +71,94 @@ namespace SailSim.EditorTools
                     totalMs += ms; maxMs = Math.Max(maxMs, ms);
                     totalAttempts += attempts; maxAttempts = Math.Max(maxAttempts, attempts);
                     if (attempts > MapGenerator.MaxAttempts) fallbacks++;
-                    islandsSum += m.islands.Length;
-                    int nHaz = m.barrelFields.Length + m.rockClusters.Length + m.whirlpools.Length + m.whales.Length
-                        + m.boostPickups.Length + m.npcRoutes.Length + m.windPatches.Length;
-                    hazardsSum += nHaz;
+                    islands += m.islands.Length; landmarks += m.landmarks.Length; buoys += m.marks.Length; features += m.features.Length;
+                    foreach (MapFeatureSpec f in m.features) if (f.kind == "shoal") shoals++;
+                    foreach (LandmarkSpec l in m.landmarks)
+                    {
+                        int far = l.kind == LandmarkKind.Bridge ? 0 : l.kind == LandmarkKind.WindTurbine ? 1 : l.kind == LandmarkKind.CargoShip ? 2 : -1;
+                        if (far >= 0) big[2 * far + (m.Area.Contains(l.Position) ? 0 : 1)]++;
+                    }
 
-                    string a = JsonUtility.ToJson(m);
-                    string b = JsonUtility.ToJson(MapGenerator.Generate(seed, p));
-                    string why = MapGenerator.Check(m);
-                    bool bad = a != b || why != null;
+                    bool same = JsonUtility.ToJson(m) == JsonUtility.ToJson(MapGenerator.Generate(seed, p));
+                    string why = MapGenerator.Check(m) ?? Contents(m);
+                    bool bad = !same || why != null;
                     if (bad) failures++;
                     if (bad || seed < charts)
-                        Log(string.Format(CultureInfo.InvariantCulture,
-                            "map {0} seed={1} attempts={2} ms={3:0} islands={4} hazards={5} deterministic={6} check={7} | {8}",
-                            MapGenParams.TemplateName(t), seed, attempts, ms, m.islands.Length, nHaz, a == b, why ?? "ok", m.description));
-                    if (seed < charts) Chart(m, Path.Combine(OutDir, tag + MapGenParams.TemplateName(t) + "_" + seed + ".png"));
-                    if (seed < charts && looks > 0f)
-                        foreach (IslandSpec s in m.islands)
-                            Log(string.Format(CultureInfo.InvariantCulture, "  island {0} {1} seed={2} kind={3} x={4:0} z={5:0} r={6:0} h={7:0.#} stretch={8:0.0}",
-                                MapGenParams.TemplateName(t), s.name, seed, s.kind, s.x, s.z, s.radius, s.height, s.stretch));
-                    if (seed == 0)
+                        Log(string.Format(CultureInfo.InvariantCulture, "map {0} seed={1} attempts={2} ms={3:0} deterministic={4} check={5} | {6}",
+                            name, seed, attempts, ms, same, why ?? "ok", m.description));
+                    if (seed < charts)
                     {
-                        foreach (string step in CourseInstruction.Steps(m)) Log("  step: " + step);
-                        for (int k = 1; k <= 2; k++) Log("  paraphrase " + k + ": " + CourseInstruction.Text(m, k));
+                        Chart(m, Path.Combine(OutDir, name + "_" + seed + ".png"));
+                        foreach (MapFeatureSpec f in m.features) Log("  feature " + name + " seed=" + seed + " " + f.kind + ": " + f.description);
                     }
                 }
                 Log(string.Format(CultureInfo.InvariantCulture,
-                    "summary {0}: {1} maps, attempts mean {2:0.0} max {3}, open-water fallbacks {4}, ms mean {5:0} max {6:0}, islands mean {7:0.0}, hazards mean {8:0.0}",
-                    MapGenParams.TemplateName(t), count, totalAttempts / (double)count, maxAttempts, fallbacks,
-                    totalMs / count, maxMs, islandsSum / (double)count, hazardsSum / (double)count));
+                    "summary {0}: {1} maps, attempts mean {2:0.0} max {3}, fallbacks {4}, ms mean {5:0} max {6:0}, per map: islands {7:0.0}, landmarks {8:0.0}, buoys {9:0.0}, shoals {10:0.0}, features {11:0.0}",
+                    name, count, totalAttempts / (double)count, maxAttempts, fallbacks, totalMs / count, maxMs,
+                    islands / (double)count, landmarks / (double)count, buoys / (double)count, shoals / (double)count, features / (double)count));
+                Log(string.Format("big {0}: in the area / outside: bridges {1}/{2}, turbines {3}/{4}, ships {5}/{6}", name, big[0], big[1], big[2], big[3], big[4], big[5]));
             }
+            if (breakwaters[1] > 0) failures++;
+            Log(string.Format("breakwater lights: {0} right, {1} wrong, {2} land about equal on both sides", breakwaters[0], breakwaters[1], breakwaters[2]));
             Log(failures == 0 ? "PASS" : "FAIL " + failures + " maps");
             if (batch) EditorApplication.Exit(failures == 0 ? 0 : 1);
+        }
+
+        static readonly int[] breakwaters = new int[3];   // light the right colour for its side, wrong, land about equal on both sides
+
+        /// <summary>What a generated map must hold to: buoys in the area with ids of their own, features recorded and told apart.</summary>
+        static string Contents(RaceMapDefinition m)
+        {
+            var ids = new System.Collections.Generic.HashSet<string>();
+            foreach (MarkSpec k in m.marks)
+            {
+                if (!ids.Add(k.id)) return "buoy id " + k.id + " twice";
+                if (k.kind == MarkKind.PortHand && k.look.colors[0] != "red") return k.id + ": a port hand mark that is not red (IALA region A)";
+                if (k.kind == MarkKind.StarboardHand && k.look.colors[0] != "green") return k.id + ": a starboard hand mark that is not green (IALA region A)";
+                if (!m.Area.Contains(k.Position)) return "buoy " + k.id + " outside the map area";
+            }
+            if (m.course.Length > 0) return "has a course";
+            IslandManager.Field field = null;
+            foreach (LandmarkSpec l in m.landmarks)
+            {
+                if (l.kind == LandmarkKind.Breakwater)
+                {
+                    // the land on both sides of the line from its foot to the light, on the finished terrain
+                    if (field == null) field = new IslandManager.Field(m.islands, m.seabedDepth, m.land);
+                    LandmarkPart first = l.parts[3];
+                    Vector2 foot = first.Position - MapGenerator.Dir(first.heading) * (0.5f * first.length - 4f), tip = l.parts[2].Position;
+                    Vector2 u = (tip - foot).normalized, r = MapGenerator.RightOf(u);
+                    float len = (tip - foot).magnitude;
+                    int right = 0, left = 0;
+                    for (float y = 3f; y <= len + 20f; y += 6f)
+                        for (float x = 3f; x <= 200f; x += 6f)
+                        {
+                            Vector2 a = foot + u * y + r * x, b = foot + u * y - r * x;
+                            if (field.Height(a.x, a.y) > 0f) right++;
+                            if (field.Height(b.x, b.y) > 0f) left++;
+                        }
+                    bool unclear = Mathf.Abs(right - left) < 5 + 0.1f * (right + left);
+                    breakwaters[unclear ? 2 : (right > left) == l.description.Contains("green") ? 0 : 1]++;
+                }
+                if (l.kind != LandmarkKind.Bridge) continue;
+                foreach (LandmarkPart p in l.parts)
+                    if (p.type == 0 && p.y - 1.6f < BoatGeometry.MastTopY + 2f) return l.id + " is too low for a mast";
+            }
+            if (m.setting != "open" && m.features.Length == 0) return "no features";
+            var words = new System.Collections.Generic.HashSet<string>();
+            foreach (MapFeatureSpec f in m.features) if (!words.Add(f.description)) return "two features are '" + f.description + "'";
+            return null;
+        }
+
+        /// <summary>A hash of a map's terrain heights, bit for bit, on a 4 m grid over 2.4 km.</summary>
+        static string TerrainHash(RaceMapDefinition m)
+        {
+            var field = new IslandManager.Field(m.islands, m.seabedDepth, m.land);
+            var bytes = new System.Collections.Generic.List<byte>();
+            for (float z = -1200f; z <= 1200f; z += 4f)
+                for (float x = -1200f; x <= 1200f; x += 4f) bytes.AddRange(BitConverter.GetBytes(field.Height(x, z)));
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+                return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "").Substring(0, 12);
         }
 
         static void Log(string s) { Debug.Log("MAPGEN " + s); }
@@ -153,14 +184,12 @@ namespace SailSim.EditorTools
 
         // ------------------------------------------------------------------ chart
 
-        /// <summary>Top-down chart, north up, 2 m per pixel round the course: land, shallows, the course, hazards.</summary>
+        /// <summary>Top-down chart, north up, of the map area (outlined) and 250 m round it.</summary>
         static void Chart(RaceMapDefinition m, string path)
         {
-            float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
-            foreach (MarkSpec mk in m.marks) { x0 = Mathf.Min(x0, mk.x); x1 = Mathf.Max(x1, mk.x); z0 = Mathf.Min(z0, mk.z); z1 = Mathf.Max(z1, mk.z); }
-            foreach (Vector2 s in m.startSlots) { x0 = Mathf.Min(x0, s.x); x1 = Mathf.Max(x1, s.x); z0 = Mathf.Min(z0, s.y); z1 = Mathf.Max(z1, s.y); }
             const float margin = 250f, mpp = 2f;
-            x0 -= margin; z0 -= margin; x1 += margin; z1 += margin;
+            Rect area = m.Area;
+            float x0 = area.xMin - margin, z0 = area.yMin - margin, x1 = area.xMax + margin, z1 = area.yMax + margin;
             int w = Mathf.Min(1400, Mathf.CeilToInt((x1 - x0) / mpp)), h = Mathf.Min(1400, Mathf.CeilToInt((z1 - z0) / mpp));
             float sx = (x1 - x0) / w, sz = (z1 - z0) / h;
             var field = new IslandManager.Field(m.islands, m.seabedDepth, m.land);
@@ -189,36 +218,13 @@ namespace SailSim.EditorTools
                     Line(tex, P(a0), P(a1), new Color(0.75f, 0.95f, 1f));
                     Circle(tex, P(a1), 1.2f, new Color(0.75f, 0.95f, 1f), true);
                 }
-            foreach (WindPatchSpec wp in m.windPatches) Circle(tex, P(wp.center), wp.radius / sx, wp.factor > 1f ? new Color(0.1f, 0.15f, 0.35f) : new Color(0.8f, 0.9f, 0.95f), false);
-            foreach (WhirlpoolSpec wh in m.whirlpools) Circle(tex, P(wh.center), wh.radius / sx, new Color(0.4f, 0.1f, 0.6f), false);
-            foreach (BarrelFieldSpec b in m.barrelFields)
-            {
-                Vector2 al = MapGenerator.Dir(b.axisDeg), ac = MapGenerator.RightOf(al);
-                Vector2 c = b.center;
-                Vector2 p1 = c + al * b.depth * 0.5f + ac * b.across * 0.5f, p2 = c + al * b.depth * 0.5f - ac * b.across * 0.5f;
-                Vector2 p3 = c - al * b.depth * 0.5f - ac * b.across * 0.5f, p4 = c - al * b.depth * 0.5f + ac * b.across * 0.5f;
-                Color bc = new Color(0.9f, 0.4f, 0.1f);
-                Line(tex, P(p1), P(p2), bc); Line(tex, P(p2), P(p3), bc); Line(tex, P(p3), P(p4), bc); Line(tex, P(p4), P(p1), bc);
-            }
-            foreach (RockClusterSpec r in m.rockClusters) Circle(tex, P(r.center), r.radius / sx, new Color(0.25f, 0.2f, 0.2f), true);
-            foreach (WhaleSpec wh in m.whales) Circle(tex, P(wh.center), wh.loopRadius / sx, new Color(0.15f, 0.15f, 0.15f), false);
-            foreach (BoostPickupSpec bp in m.boostPickups) Circle(tex, P(bp.position), 2f, new Color(0.2f, 1f, 0.3f), true);
-            foreach (NpcRouteSpec n in m.npcRoutes) Line(tex, P(n.a), P(n.b), n.hull);
-
-            // course: legs between waypoint centres, marks
-            Vector2 prev = Vector2.zero;
-            for (int i = 0; i < m.course.Length; i++)
-            {
-                CourseWaypoint wp = m.course[i];
-                Vector2 a = m.FindMark(wp.markA).Position;
-                Vector2 c = wp.IsLine ? 0.5f * (a + m.FindMark(wp.markB).Position) : a;
-                if (wp.IsLine) Line(tex, P(a), P(m.FindMark(wp.markB).Position), Color.white);
-                if (i > 0) Line(tex, P(prev), P(c), new Color(1f, 0.95f, 0.3f));
-                prev = c;
-            }
+            Vector2 c0 = area.min, c2 = area.max, c1 = new Vector2(c2.x, c0.y), c3 = new Vector2(c0.x, c2.y);
+            foreach (var e in new[] { new[] { c0, c1 }, new[] { c1, c2 }, new[] { c2, c3 }, new[] { c3, c0 } }) Line(tex, P(e[0]), P(e[1]), Color.white);
+            foreach (LandmarkSpec l in m.landmarks) Circle(tex, P(l.Position), Mathf.Max(3f, l.radius / sx), new Color(0.5f, 0.1f, 0.5f), false);
             foreach (MarkSpec mk in m.marks)
-                Circle(tex, P(mk.Position), 3f, mk.kind == MarkKind.CommitteeBoat ? Color.white : mk.kind == MarkKind.CourseMark ? Color.yellow : new Color(1f, 0.5f, 0f), true);
-            foreach (Vector2 s in m.startSlots) Circle(tex, P(s), 1.5f, Color.red, true);
+                Circle(tex, P(mk.Position), 3f, mk.look != null && mk.look.colors[0] == "green" ? new Color(0f, 0.7f, 0.2f) : mk.look != null && mk.look.colors[0] == "red" ? Color.red
+                    : mk.kind == MarkKind.Mooring ? Color.white : Color.yellow, true);
+            foreach (Vector2 s in m.startSlots) Circle(tex, P(s), 1.5f, Color.black, true);
             // wind arrow in the corner, pointing downwind
             Vector2 o = new Vector2(40f, h - 40f), d = -MapGenerator.Dir(m.designWindDeg);
             Line(tex, o - d * 25f, o + d * 25f, Color.white);

@@ -19,8 +19,8 @@ namespace SailSim
 
     /// <summary>
     /// What an island looks like (its landform and colours; see IslandManager). Classic is the look every island had
-    /// before the others came: a green hill with a beach rim. The others come from the map generator's
-    /// options.generator.looks, or a hand-made map can ask for one.
+    /// before the others came: a green hill with a beach rim. The others are what the map
+    /// generator draws from; a hand-made map can ask for one too.
     /// </summary>
     public enum IslandKind
     {
@@ -53,6 +53,7 @@ namespace SailSim
         public bool trees = true;
         public IslandKind kind = IslandKind.Classic;   // landform and colours; Classic = as before
         public int lookSeed = 0;           // colours of a non-classic island (0: from seed); pieces of one island share it
+        public float scarp = 0f;           // > 0 (not Classic, not Stack): a tilted island, m: a crest this high with cliffs to the right of axisDeg, falling gently to a beach on the left
         public float submerge = 0f;        // > 0: the whole island lies this much lower, a shoal with its top under water
 
         public IslandSpec() { }
