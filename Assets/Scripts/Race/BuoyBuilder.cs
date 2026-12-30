@@ -13,8 +13,9 @@ namespace SailSim
     {
         static readonly Dictionary<Color, Material> Materials = new Dictionary<Color, Material>();
 
-        /// <summary>Builds the look under root (local up = buoy up, waterline at y 0) and its collider. seed: weathering.</summary>
-        public static void Build(GameObject root, BuoyLook look, int seed)
+        /// <summary>Builds the look under root (local up = buoy up, waterline at y 0) and its collider. seed: weathering;
+        /// lantern: a small lantern on top. Returns the height of the lantern (m above the waterline).</summary>
+        public static float Build(GameObject root, BuoyLook look, int seed, bool lantern = false)
         {
             var w = new Weather(seed, look.shape);
             var mb = new MeshParts();
@@ -22,6 +23,8 @@ namespace SailSim
             MeshParts flagMesh;
             Vector3 flagPos;
             Extras(mb, look, w, top, out flagMesh, out flagPos);
+            float lampY = mb.Top;
+            if (lantern) mb.Cylinder(new Vector3(0f, lampY - 0.03f, 0f), 0.07f, 0.2f, Quant(BuoyLook.Paint("white")), 8);
 
             var go = new GameObject("Buoy");
             go.transform.SetParent(root.transform, false);
@@ -52,6 +55,7 @@ namespace SailSim
             c.radius = look.Radius;
             c.height = Mathf.Max(look.Height + 0.6f, 2f * look.Radius + 0.1f);
             c.center = new Vector3(0f, 0.5f * look.Height - 0.3f, 0f);
+            return s * (lampY + 0.1f);
         }
 
         // ------------------------------------------------------------------ weathering
@@ -475,6 +479,17 @@ namespace SailSim
             readonly List<List<int>> _tris = new List<List<int>>();
             readonly List<Vector3> _v = new List<Vector3>();
             readonly List<Vector3> _n = new List<Vector3>();
+
+            /// <summary>The height of the highest point so far.</summary>
+            public float Top
+            {
+                get
+                {
+                    float y = 0f;
+                    foreach (Vector3 p in _v) y = Mathf.Max(y, p.y);
+                    return y;
+                }
+            }
 
             int Sub(Color c)
             {

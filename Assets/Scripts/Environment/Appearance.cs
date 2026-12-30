@@ -147,6 +147,8 @@ namespace SailSim
         public float shallowDepth, lightFloor;
         public float skyGradient, fogginess;
         public Color rainColor;
+        public bool navLights;              // sea marks and boats lit: dusk, and by day in poor visibility (KVR rule 20)
+        public bool houseLights;            // street lamps on, windows lit: when it is dark
 
         // ---- the draw
 
@@ -393,6 +395,10 @@ namespace SailSim
             sss = Color.Lerp(new Color(0.05f, 0.42f, 0.36f), murky, turbidity);
             shallowDepth = Mathf.Lerp(4f, 0.8f, turbidity);
             lightFloor = Mathf.Lerp(0.55f, 1f, day) * Mathf.Lerp(1f, 0.85f, overcast) * ex;
+            // lamps: the sun never sets here, so a low sun, or a higher one behind thick cloud and fog, counts as dusk
+            float light = day * Mathf.Lerp(1f, 0.6f, overcast) * Mathf.Lerp(1f, 0.8f, S(0.3f, 1f, rain)) * Mathf.Lerp(1f, 0.6f, fogginess);
+            houseLights = light < 0.45f;
+            navLights = houseLights || visibility < 1000f;
             rainColor = Color.Lerp(horizon, Color.white * bright, 0.35f);
         }
 
@@ -434,6 +440,7 @@ namespace SailSim
                 // the default look: the scene's own sky, light and ambient (a scene load restores those); only the
                 // globals outlive a scene, so put them back
                 Look = null;
+                Lamps.Apply(null);
                 Shader.SetGlobalFloat(IdSkyOn, 0f);
                 Shader.SetGlobalFloat(IdLightFloor, 1f);
                 Shader.SetGlobalVector(IdRain, Vector4.zero);
@@ -441,6 +448,7 @@ namespace SailSim
             }
             AppearanceLook L = spec.Resolve(map != null ? map.setting : "open");
             Look = L;
+            Lamps.Apply(L);
 
             // sun
             Light sun = RenderSettings.sun;

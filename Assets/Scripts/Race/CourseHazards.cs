@@ -707,6 +707,21 @@ namespace SailSim
                 Quaternion.Euler(-30f, 0f, 0f));
             Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 0.25f, -3.2f), new Vector3(0.45f, 1f, 0.55f), Dark);
 
+            // under way (KVR rule 23): a masthead light over 225 deg ahead, side lights over 112.5 deg each, a stern light
+            // over 135 deg; a pilot vessel shows white over red all round instead of the masthead light (rule 29)
+            Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 1.3f, -0.2f), new Vector3(0.07f, 1.2f, 0.07f), Deck);
+            var lamps = new LampKit();
+            if (spec.pilot)
+            {
+                lamps.Lamp(new Vector3(0f, deckY + 2f, -0.2f), Lamps.White, 0.6f, LightRhythm.Fixed);
+                lamps.Lamp(new Vector3(0f, deckY + 1.5f, -0.2f), Lamps.Red, 0.6f, LightRhythm.Fixed);
+            }
+            else lamps.Sector(new Vector3(0f, deckY + 2f, -0.2f), Lamps.White, 0.6f, 0f, 225f);
+            lamps.Sector(new Vector3(0.76f, deckY + 0.6f, 0.5f), Lamps.Green, 0.5f, 56.25f, 112.5f);
+            lamps.Sector(new Vector3(-0.76f, deckY + 0.6f, 0.5f), Lamps.Red, 0.5f, -56.25f, 112.5f);
+            lamps.Sector(new Vector3(0f, deckY + 0.85f, -3.2f), Lamps.White, 0.5f, 180f, 135f);
+            lamps.Emit(visuals);
+
             var wake = root.AddComponent<BoatWake>();
             wake.writeWaterRidge = false;
 

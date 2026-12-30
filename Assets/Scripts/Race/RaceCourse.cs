@@ -145,6 +145,7 @@ namespace SailSim
         public float scale = 1f;           // 1 = 5.5 m motorboat; 0.5 = jet ski size, 2 = small ferry
         public Color hull = new Color(0.95f, 0.95f, 0.97f);
         public Color stripe = new Color(0.8f, 0.1f, 0.08f);
+        public bool pilot;                 // a pilot vessel on duty: white over red lights at the masthead
     }
 
     /// <summary>

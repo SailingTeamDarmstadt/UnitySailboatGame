@@ -468,6 +468,25 @@ colour and strength, shadows, ambient light, a sky with clouds (`SailSimSky.shad
 and the fog of the water, terrain and every other material follow it. Buoy and landmark paint is
 never changed, only lit. Rain is a mesh moved with sim time, so frames stay deterministic.
 
+**Lights** (`Lamps.cs`, `LandmarkModels.Lamps.cs`, `SailSimLamp.shader`). When it is dark (a low sun, or a
+higher one behind thick cloud, rain or fog) street lamps, windows and navigation lights are on; in
+visibility under 1000 m by day only the navigation lights (KVR rule 20). They follow German practice:
+
+| what | lights |
+|---|---|
+| sailing boats | three-colour lantern at the masthead (KVR 25): green and red over 112.5° each, white astern |
+| motor boats | masthead, side and stern lights (KVR 23); the pilot boat white over red (KVR 29) |
+| at anchor | white all round (KVR 30): committee boats, moored boats from 7 m; ships two, the after one lower, and lit decks |
+| buoys | characters of SeeSchStrO Anlage I: laterals red or green (Fl, Fl(2), Oc(2), Iso, Q), cardinals white (Q or VQ: north without a pause, east 3, south 6 and a long flash, west 9), isolated danger white Fl(2), safe water white Iso, special and course marks yellow Fl. Spars, poles, mooring balls and fishing floats are unlit |
+| lighthouses, beacons, breakwaters | white with a character of its own; as the paint says; fixed red or green by the side of the entrance |
+| wind turbines | red "Feuer W, rot" on the nacelle, all in step, fixed red on the tower above 150 m; yellow at the platform |
+| bridges | street lamps, and a lit yellow diamond (a board by day) over the opening to pass through |
+| ashore and farms | windows, door, pier and marina lamps, a floodlit church tower; the fish farm's barge (its corner buoys flash yellow) |
+
+The rhythms run on sim time. Lamps are glows, not light sources: they do not light up what is round
+them, but they show in the water and carry further through fog than the things they hang on. Ground
+truth leaves them out.
+
 **Water** (`SailSimWater.shader`, `WaterEffects.cs`). Every camera (protocol renders, split screen,
 `VideoRecorder` included) gets a low resolution mirrored view drawn into the water just before it:
 shores, islands, landmarks, buoys and boats are reflected, warped by the waves and the wind ripples,

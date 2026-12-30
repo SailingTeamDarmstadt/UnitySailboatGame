@@ -8,7 +8,7 @@ namespace SailSim
     /// parts boats can hit, small scripts only where something moves (moored boats swinging to the wind, turbine rotors).
     /// Part types per kind are listed with each builder; the generator (MapGenerator.Landmarks) writes them.
     /// </summary>
-    static class LandmarkModels
+    static partial class LandmarkModels
     {
         static Material s_material;
 
@@ -60,7 +60,9 @@ namespace SailSim
                 case LandmarkKind.WindTurbine: Turbine(s, kit, go.transform); break;
                 case LandmarkKind.CargoShip: Ship(s, kit); break;
             }
+            if (s.kind == LandmarkKind.Bridge) BridgeBoards(s, kit);
             kit.Emit("Mesh", go.transform, Vector3.zero);
+            AddLamps(s, go.transform);
             Colliders(s, go.transform);
         }
 
@@ -340,6 +342,9 @@ namespace SailSim
             float beam;
             SmallBoat(kit, p.length, p.type == 0, s.seed, 2, s.main, s.accent, out beam);
             kit.Emit("Mesh", boat.transform, Vector3.zero);
+            var lamps = new LampKit();
+            SmallBoatLamps(lamps, p.length, p.type == 0, true, s.seed % 3 == 0);
+            lamps.Emit(boat.transform);
             var rb = boat.AddComponent<Rigidbody>();
             rb.isKinematic = true;
             rb.interpolation = RigidbodyInterpolation.Interpolate;
@@ -715,6 +720,7 @@ namespace SailSim
                 k.BoxB(new Vector3(0f, F, 0.5f * (z0 + z1)), new Vector3(0.7f * B, 1.2f, 6f), Galv);
             }
             k.Frustum(new Vector3(0f, F, 0.43f * L), 0.25f, 0.2f, 12f, 6, White);
+            k.Frustum(new Vector3(0f, F, -0.49f * L), 0.12f, 0.08f, SternStaff, 5, White);   // carries the after anchor light
         }
     }
 

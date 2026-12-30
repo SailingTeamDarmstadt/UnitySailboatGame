@@ -58,6 +58,7 @@ namespace SailSim
 
         static readonly int IdReflTex = Shader.PropertyToID("_SailSimReflTex");
         static readonly int IdReflOn = Shader.PropertyToID("_SailSimReflOn");
+        static readonly int IdLampMirror = Shader.PropertyToID("_SailSimLampMirror");
         static readonly int IdFoamSeg = Shader.PropertyToID("_SailSimFoamSeg");
         static readonly int IdFoamInfo = Shader.PropertyToID("_SailSimFoamInfo");
         static readonly int IdFoamCount = Shader.PropertyToID("_SailSimFoamCount");
@@ -147,10 +148,12 @@ namespace SailSim
             QualitySettings.shadowDistance = 0f;
             QualitySettings.pixelLightCount = 0;
             GL.invertCulling = true;
+            Shader.SetGlobalFloat(IdLampMirror, 1f);
             try { rc.Render(); }
             finally
             {
                 GL.invertCulling = false;
+                Shader.SetGlobalFloat(IdLampMirror, 0f);
                 QualitySettings.shadowDistance = shadowDist;
                 QualitySettings.pixelLightCount = pixelLights;
                 RenderSettings.fog = fog;

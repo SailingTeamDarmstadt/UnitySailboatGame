@@ -32,7 +32,7 @@ namespace SailSim
     /// Per-frame ground truth for a camera, rendered by Unity right after (and with the pose of) the camera image:
     /// a class per pixel, an instance per pixel (every buoy, landmark, boat and hazard its own number), the distance per
     /// pixel (metres from the camera along the view ray, 0 for the sky), and from those the 2D boxes of what is in
-    /// view. Fog, rain and the wake do not exist for it; the water is drawn with the same Gerstner waves and whirlpool
+    /// view. Fog, rain, the wake and the glow of lamps do not exist for it; the water is drawn with the same Gerstner waves and whirlpool
     /// funnels as SailSim/Water, so the horizon line and the troughs match the image. Trees, bushes and reeds are land.
     ///
     /// Everything is drawn with one flat shader (Resources/SailSimGT.shader, the water with SailSimGTWater.shader) into a
@@ -431,10 +431,10 @@ namespace SailSim
         static Entry Classify(Renderer r, Func<Sailboat, string> boatId)
         {
             Transform t = r.transform;
-            // the wake (its trails hang under the boat's root) and the rain curtain: not things, left out
+            // the wake (its trails hang under the boat's root), the rain curtain and the glow of lamps: not things, left out
             Material m0 = r.sharedMaterial;
             string shader = m0 != null && m0.shader != null ? m0.shader.name : "";
-            if (shader == WakeShader || shader == RainShader || r.GetComponent<RainCurtain>() != null) return null;
+            if (shader == WakeShader || shader == RainShader || shader == Lamps.ShaderName || r.GetComponent<RainCurtain>() != null) return null;
             if (r.gameObject.name == "Protocol camera") return null;
             int subs = Mathf.Max(1, r.sharedMaterials.Length);
             MeshFilter mf = r.GetComponent<MeshFilter>();

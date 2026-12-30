@@ -108,6 +108,15 @@ namespace SailSim
             Line("ShroudStbd", visuals, new Vector3(chainHalf, chainY, mastZ - 0.1f), hounds, 0.012f, rigging);
             Line("ShroudPort", visuals, new Vector3(-chainHalf, chainY, mastZ - 0.1f), hounds, 0.012f, rigging);
 
+            // ---- lights: the three-colour lantern a sailing boat under 20 m may carry at the masthead (KVR rule 25 b)
+            var lamps = new LampKit();
+            Vector3 lantern = new Vector3(0f, BoatGeometry.MastTopY + 0.08f, mastZ);
+            Prim(PrimitiveType.Cylinder, "Lantern", visuals, lantern, new Vector3(0.1f, 0.07f, 0.1f), Quaternion.identity, darkMat);
+            lamps.Sector(lantern, Lamps.Green, 0.6f, 56.25f, 112.5f);
+            lamps.Sector(lantern, Lamps.Red, 0.6f, -56.25f, 112.5f);
+            lamps.Sector(lantern, Lamps.White, 0.6f, 180f, 135f);
+            lamps.Emit(visuals);
+
             // ---- boom pivot at the gooseneck with boom + mainsail (Sailboat rotates it about local Y)
             var boomPivot = new GameObject("BoomPivot").transform;
             boomPivot.SetParent(visuals, false);

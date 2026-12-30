@@ -126,19 +126,24 @@ namespace SailSim
             mark.anchor = new Vector2(spec.x, spec.z);
 
             Transform t = root.transform;
+            Color lightColour;
+            LightRhythm rhythm;
+            bool lit = Lamps.OfMark(spec, Hash(spec.id + "/light"), out lightColour, out rhythm);
+            float lampY = 0f;
             if (spec.look != null || spec.kind >= MarkKind.CardinalNorth)
             {
                 BuoyLook look = BuoyLook.Of(spec);
                 if (look != null)
                 {
                     int lookSeed = Appearance.Current != null ? Appearance.Current.seed : 0;
-                    BuoyBuilder.Build(root, look, (int)(Hash(spec.id) ^ (uint)lookSeed * 2654435761u));
+                    lampY = BuoyBuilder.Build(root, look, (int)(Hash(spec.id) ^ (uint)lookSeed * 2654435761u), lit);
                     if (look.shape == BuoyShape.Pole) mark.standing = true;
                     else if (look.shape == BuoyShape.Spar || look.shape == BuoyShape.Pillar) mark.tilt = 0.5f;
                     else if (look.shape == BuoyShape.Float || look.shape == BuoyShape.MooringBall) mark.tilt = 1f;
                     // a turn of its own, so the painted numbers and flags do not all face the same way
                     float yaw = (Hash(spec.id + "/yaw") & 0xFFFF) / 65535f * 360f;
                     root.transform.GetChild(root.transform.childCount - 1).localRotation = Quaternion.Euler(0f, yaw, 0f);
+                    if (lit) Light(t, spec.id, lampY, 0f, lightColour, rhythm);
                     return mark;
                 }
             }
@@ -147,16 +152,19 @@ namespace SailSim
                 case MarkKind.CourseMark:
                     Inflatable(t, Yellow, 1.9f, 2.6f, Red);
                     Capsule(root, 1.0f, 3.5f, 0.9f);
+                    lampY = 4.8f;
                     break;
                 case MarkKind.GateMark:
                     Inflatable(t, Orange, 1.7f, 2.4f, Yellow);
                     Capsule(root, 0.9f, 3.2f, 0.8f);
+                    lampY = 4.6f;
                     break;
                 case MarkKind.StartPin:
                     Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 0.35f, 0f), new Vector3(1.3f, 0.65f, 1.3f), Orange);
                     SpherePrim(t, new Vector3(0f, 1.0f, 0f), new Vector3(1.3f, 0.9f, 1.3f), Orange);
                     Pole(t, 1.3f, 5.2f, Orange, new Vector2(1.1f, 0.75f));
                     Capsule(root, 0.75f, 2.6f, 0.6f);
+                    lampY = 5.2f;
                     break;
                 case MarkKind.CommitteeBoat:
                     CommitteeBoat(t);
@@ -165,18 +173,21 @@ namespace SailSim
                     box.size = new Vector3(3.2f, 2.4f, 10f);
                     mark.tilt = 0.35f;
                     mark.weathervane = true;
+                    lampY = 7.1f;
                     break;
                 case MarkKind.PortHand:
                     Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 0.2f, 0f), new Vector3(1.6f, 0.5f, 1.6f), Red);
                     Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 1.6f, 0f), new Vector3(0.9f, 1.0f, 0.9f), Red);
                     Prim(PrimitiveType.Cube, t, new Vector3(0f, 3.0f, 0f), new Vector3(0.5f, 0.6f, 0.5f), Red);
                     Capsule(root, 0.8f, 3.4f, 1.2f);
+                    lampY = 3.3f;
                     break;
                 case MarkKind.StarboardHand:
                     Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 0.2f, 0f), new Vector3(1.6f, 0.5f, 1.6f), Green);
                     AddCone(t, new Vector3(0f, 0.6f, 0f), 0.6f, 2.2f, Green);
                     AddCone(t, new Vector3(0f, 2.9f, 0f), 0.3f, 0.55f, Green);
                     Capsule(root, 0.8f, 3.4f, 1.2f);
+                    lampY = 3.4f;
                     break;
                 case MarkKind.IsolatedDanger:
                     Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 0.2f, 0f), new Vector3(1.6f, 0.5f, 1.6f), Black);
@@ -186,9 +197,23 @@ namespace SailSim
                     SpherePrim(t, new Vector3(0f, 3.45f, 0f), Vector3.one * 0.45f, Black);
                     SpherePrim(t, new Vector3(0f, 4.05f, 0f), Vector3.one * 0.45f, Black);
                     Capsule(root, 0.8f, 3.6f, 1.3f);
+                    lampY = 4.27f;
                     break;
             }
+            if (lit)
+            {
+                float z = spec.kind == MarkKind.CommitteeBoat ? 0.4f : 0f;      // its signal mast
+                Prim(PrimitiveType.Cylinder, t, new Vector3(0f, lampY + 0.08f, z), new Vector3(0.14f, 0.1f, 0.14f), White);
+                Light(t, spec.id, lampY + 0.1f, z, lightColour, rhythm);
+            }
             return mark;
+        }
+
+        static void Light(Transform t, string id, float y, float z, Color colour, LightRhythm rhythm)
+        {
+            var l = new LampKit { phase = (Hash(id) & 0xFF) * 0.13f };
+            l.Lamp(new Vector3(0f, y, z), colour, 0.9f, rhythm);
+            l.Emit(t);
         }
 
         // Inflatable racing mark: tall cylinder with a rounded top, coloured band and a flag on a short pole.

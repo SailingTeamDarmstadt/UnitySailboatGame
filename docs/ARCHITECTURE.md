@@ -75,6 +75,8 @@ public class WaterSurface : MonoBehaviour {
 AppearanceSpec      // seed + optional overrides (Parse(dict, where) throws ArgumentException); Resolve(setting)
 Appearance          // Apply(spec, map) once per world after EnsureSun, before islands and water;
                     // Current, Look (what was drawn), ProtocolJson(); null spec = the default look
+Lamps, LampKit      // lights on marks, boats and landmarks (SailSimLamp.shader): a LampKit collects the lamps of one
+                    // object into one mesh; Appearance.Apply switches them all by Look.navLights / houseLights
 RainCurtain         // rain mesh that follows the camera about to render (SailSimRain.shader)
 ```
 

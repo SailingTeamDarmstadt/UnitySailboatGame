@@ -171,7 +171,7 @@ namespace SailSim
             {
                 new NpcRouteSpec { name = "Pilot boat", a = new Vector2(-98f, 60f), b = new Vector2(-98f, -62f),
                                    turnRadius = 9f, speed = 6f, startOffset = 40f,
-                                   hull = new Color(1f, 0.45f, 0.1f), stripe = new Color(0.1f, 0.12f, 0.2f) },
+                                   hull = new Color(1f, 0.45f, 0.1f), stripe = new Color(0.1f, 0.12f, 0.2f), pilot = true },
                 new NpcRouteSpec { name = "Jet ski", a = new Vector2(66f, -145f), b = new Vector2(66f, -212f),
                                    turnRadius = 8f, speed = 9f, startOffset = 30f, scale = 0.5f,
                                    hull = new Color(1f, 0.8f, 0.1f), stripe = new Color(0.1f, 0.1f, 0.1f) },
