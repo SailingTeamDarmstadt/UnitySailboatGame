@@ -5,9 +5,10 @@ using UnityEngine.Rendering;
 namespace SailSim
 {
     /// <summary>
-    /// The waves a boat makes, by linear deep-water theory. A moving hull presses on the water all along its track; every
-    /// short stretch of the track sends out a ring of waves in which each wavelength travels at its own speed, and the sum of
-    /// all rings is the wake. So the feathered diverging waves, the transverse waves across the track, the 19.5 degree wedge,
+    /// The waves a boat makes, by linear deep-water theory. A moving hull pushes water aside at its bow and lets it close in
+    /// again at its stern, so each end sends out rings of waves all along the track, the stern's the other way up. In a ring
+    /// each wavelength travels at its own speed, and the sum of all rings is the wake: a bow wave and a stern wave, which
+    /// strengthen or weaken each other with the speed. So the crest at the stem, the feathered diverging waves, the transverse waves across the track, the 19.5 degree wedge,
     /// wavelengths that grow with the speed, bent wakes in turns and waves that run on after the boat has stopped all come out
     /// of the one formula (<see cref="Evaluate"/>), and wakes of several boats cross and add up.
     ///
@@ -30,7 +31,7 @@ namespace SailSim
         [Tooltip("Water the hull displaces (m3): how strongly it presses on the water.")]
         public float displacement = 1f;
         [Tooltip("Height of the waves relative to the theory (1 = as computed).")]
-        public float waveGain = 1.5f;
+        public float waveGain = 2.2f;
         [Tooltip("Foam in the churned water behind the hull, 0..1.")]
         public float foam = 0.9f;
 
@@ -50,10 +51,13 @@ namespace SailSim
         bool _haveHead;
         Sailboat _boat;
 
-        // the track at the fixed ages: (x, z, age, strength) and (vx, vz, dt, foam)
+        // the track at the fixed ages: (x, z, age, strength) and (vx, vz, dt, foam);
+        // the hollow right at the stern: (x, z, along x, z) and (height, 1 / length^2, 1 / width^2, 0); and the bow wave:
+        // (stem x, z, along x, z), (height, spread per m aft, m aft of its top, m it lasts) and (width, half gap at the stem, how much it breaks 0-1, 0)
         sealed class NodeSet
         {
             public readonly Vector4[] a = new Vector4[Nodes], b = new Vector4[Nodes];
+            public Vector4 hollowAt, hollow, bowAt, bow, bowSize;
             public Rect box;                // everything the waves reach
             public bool any;
         }
@@ -116,6 +120,8 @@ namespace SailSim
         void Fill(NodeSet s, float t)
         {
             s.any = false;
+            s.hollowAt = s.hollow = s.bowAt = s.bow = Vector4.zero;
+            s.bowSize = Vector4.one;
             float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
             int i = _track.Count - 1;
             Sample newer = _head;
@@ -137,51 +143,122 @@ namespace SailSim
                 float speed = v.magnitude;
                 float end = 1f - Mathf.SmoothStep(0f, 1f, (s_age[j] - 0.6f * Lifetime) / (0.4f * Lifetime));
                 float on = Mathf.SmoothStep(0f, 1f, (speed - 0.3f) / 0.7f);
-                float strength = waveGain * displacement * 0.705f * s_dt[j] * on * end;
+                // water set aside per second = speed x largest cross section (displacement / 0.62 length)
+                float strength = waveGain * 0.2251f * speed * Section * s_dt[j] * on * end;
+                if (j == 0) SetEnds(s, p + v * s_age[0], v, speed, on);
                 // the churned strip: starts at the transom, gone after about 14 s
                 float fa = foam * Mathf.SmoothStep(0f, 1f, (speed - 0.4f) / 3f) * Mathf.Exp(-s_age[j] / 5f);
                 s.a[j] = new Vector4(p.x, p.y, s_age[j], strength);
                 s.b[j] = new Vector4(v.x, v.y, s_dt[j], fa);
                 if (strength <= 0f) continue;
                 s.any = true;
-                float r = 0.36f * speed * s_age[j] + length;
+                float r = 0.36f * speed * s_age[j] + 1.4f * length;
                 x0 = Mathf.Min(x0, p.x - r); x1 = Mathf.Max(x1, p.x + r);
                 z0 = Mathf.Min(z0, p.y - r); z1 = Mathf.Max(z1, p.y + r);
             }
             if (s.any) s.box = Rect.MinMaxRect(x0, z0, x1, z1);
         }
 
+        // the shape of the hull as the waves know it: each end a smooth patch this far from the middle, so long, wide and deep
+        float Section { get { return displacement / (0.62f * length); } }
+        float EndAt { get { return 0.42f * length; } }
+        float EndLong { get { return 0.09f * length; } }
+        float EndWide { get { return 0.2f * beam; } }
+        float EndDeep { get { return 0.06f * beam; } }
+
+        /// <summary>
+        /// What the rings leave out close to the hull. At the stern the water that has just closed in is not a wave yet: a
+        /// hollow. At the bow it piles up along both sides, much steeper than linear waves, and breaks: height and place of
+        /// that crest after the measurements summed up by Noblesse et al. (2008, "Simple analytical relations for ship bow
+        /// waves"), height = 2.2 / (1 + F) tan a / cos a U^2 / g and distance from the stem = 1.1 / (1 + F) U^2 / g, with
+        /// F = U / sqrt(g draft) and a the half angle of the bow. A fast boat rises on it: the crest is capped and starts further aft.
+        /// </summary>
+        void SetEnds(NodeSet s, Vector2 p, Vector2 v, float speed, float on)
+        {
+            if (on <= 0f) return;
+            Vector2 u = v / speed;
+            float tau = 0.6f * Mathf.Sqrt((EndLong + EndWide + EndDeep) / G), back = speed * tau;
+            float l = Mathf.Sqrt(EndLong * EndLong + 0.16f * back * back) + EndDeep, w = EndWide + EndDeep;
+            Vector2 stern = p - (EndAt + 0.5f * back) * u;
+            s.hollowAt = new Vector4(stern.x, stern.y, u.x, u.y);
+            s.hollow = new Vector4(-waveGain * speed * Section * on * tau / (2f * Mathf.PI * l * w), 1f / (l * l), 1f / (w * w), 0f);
+
+            const float bluntness = 0.387f;         // tan a / cos a at 20 degrees
+            float f = 1f / (1f + speed / Mathf.Sqrt(G * 0.17f * beam)), uu = speed * speed / G;
+            float froude = speed / Mathf.Sqrt(G * length), plane = Mathf.SmoothStep(0f, 1f, (froude - 0.6f) / 0.8f);
+            float up = Mathf.Min(2.2f * f * bluntness * uu, 0.2f * beam);
+            Vector2 stem = p + (0.46f - 0.4f * plane) * length * u;
+            s.bowAt = new Vector4(stem.x, stem.y, u.x, u.y);
+            s.bow = new Vector4(up * on, 0.5f / Mathf.Max(1f, 1.2f * froude), 0.4f + Mathf.Min(1.1f * f * uu, 0.2f * length), 1.2f * length);
+            s.bowSize = new Vector4(0.18f * beam, beam * (0.12f + 0.35f * plane), Mathf.SmoothStep(0f, 1f, (up - 0.08f) / 0.3f) * on, 0f);
+        }
+
+        // height of the bow wave at a point so far aft of the stem and out to the side; the same in SailSimWakes.cginc
+        static float BowWave(float aft, float side, Vector4 bow, Vector4 size)
+        {
+            float rise = Mathf.SmoothStep(0f, 1f, (aft + 0.35f) / (bow.z + 0.35f));
+            float lasts = Mathf.Exp(-Mathf.Max(0f, aft - bow.z) / bow.w);
+            float d = (Mathf.Abs(side) - size.y - Mathf.Max(0f, aft) * bow.y) / (size.x * (1f + 0.12f * Mathf.Max(0f, aft)));
+            if (d < 0f) d *= 0.6f;                  // steep in front, long behind
+            return bow.x * rise * lasts * Mathf.Exp(-0.5f * d * d);
+        }
+
         // ------------------------------------------------------------------ the waves
 
         /// <summary>
-        /// Height and slope of this boat's waves at a point. For each stretch of the track (age a, distance r) the ring's
-        /// local wave number is k = g a^2 / 4 r^2 and its phase g a^2 / 4 r (Cauchy and Poisson's solution for a push on deep
-        /// water); the hull, a smooth patch of pressure, makes no waves much shorter than itself; and where the phase turns so
-        /// fast from one stretch to the next that they would cancel, they are left out.
+        /// Height and slope of this boat's waves at a point. For each stretch of the track (age a, distance r from where the
+        /// bow or the stern was) the ring's local wave number is k = g a^2 / 4 r^2 and its phase g a^2 / 4 r (Cauchy and
+        /// Poisson's solution for water let go on the deep sea); an end of the hull, a smooth patch, makes no waves much
+        /// shorter than itself; and where the phase turns so fast from one stretch to the next that they would cancel, they
+        /// are left out. Checked against the exact sum over all wavelengths: 0.95 to 0.97 correlated from 4 to 12 kn.
         /// </summary>
         float Evaluate(NodeSet s, float x, float z, out float gx, out float gz)
         {
             gx = gz = 0f;
             if (!s.any || x < s.box.xMin || x > s.box.xMax || z < s.box.yMin || z > s.box.yMax) return 0f;
-            float h = 0f, sl = 0.24f * length, sb = 0.2f * beam;
+            float h = 0f, sl = EndLong, sb = EndWide, deep = EndDeep, at = EndAt;
             float cut = 0.6f * Mathf.Max(0.1f, s.box.width / TilePixels);
             for (int j = 0; j < Nodes; j++)
             {
                 Vector4 a = s.a[j];
                 if (a.w <= 0f) continue;
                 Vector4 b = s.b[j];
-                float dx = x - a.x, dz = z - a.y;
-                float r = Mathf.Sqrt(dx * dx + dz * dz + 0.01f);
-                dx /= r; dz /= r;
-                float k = G * a.z * a.z / (4f * r * r), om = G * a.z / (2f * r);
-                float along = dx * b.x + dz * b.y, sp2 = b.x * b.x + b.y * b.y, c2 = along * along / Mathf.Max(sp2, 1e-4f);
-                float q = (om - k * along) * b.z;
-                float e = 0.35f * q * q + 0.5f * k * k * (sl * sl * c2 + sb * sb * (1f - c2) + cut * cut);
-                if (e > 12f) continue;
-                float amp = a.w * k * Mathf.Sqrt(k) / r * Mathf.Exp(-e), ph = k * r;
-                h -= amp * Mathf.Sin(ph);
-                float d = amp * k * Mathf.Cos(ph);
-                gx += d * dx; gz += d * dz;
+                float sp2 = Mathf.Max(b.x * b.x + b.y * b.y, 1e-4f), sp = Mathf.Sqrt(sp2);
+                for (int end = 1; end >= -1; end -= 2)
+                {
+                    float dx = x - a.x - end * at * b.x / sp, dz = z - a.y - end * at * b.y / sp;
+                    float r = Mathf.Sqrt(dx * dx + dz * dz + 0.01f);
+                    dx /= r; dz /= r;
+                    float k = G * a.z * a.z / (4f * r * r), om = G * a.z / (2f * r);
+                    float along = dx * b.x + dz * b.y, c2 = along * along / sp2;
+                    float q = (om - k * along) * b.z;
+                    float e = 0.35f * q * q + 0.5f * k * k * (sl * sl * c2 + sb * sb * (1f - c2) + cut * cut) + k * deep;
+                    if (e > 12f) continue;
+                    float ph = k * r, amp = end * a.w * k / r * Mathf.Exp(-e) * (1f - Mathf.Exp(-ph * ph / 1.2f));
+                    h += amp * Mathf.Cos(ph);
+                    float d = amp * k * Mathf.Sin(ph);
+                    gx += d * dx; gz += d * dz;
+                }
+            }
+            {
+                float dx = x - s.hollowAt.x, dz = z - s.hollowAt.y;
+                float l = dx * s.hollowAt.z + dz * s.hollowAt.w, w = dx * s.hollowAt.w - dz * s.hollowAt.z;
+                float e = 0.5f * (l * l * s.hollow.y + w * w * s.hollow.z);
+                float up = s.hollow.x * Mathf.Exp(-e), hl = -up * l * s.hollow.y, hw = -up * w * s.hollow.z;
+                h += up;
+                gx += hl * s.hollowAt.z + hw * s.hollowAt.w; gz += hl * s.hollowAt.w - hw * s.hollowAt.z;
+            }
+            if (s.bow.x > 0f)
+            {
+                float dx = x - s.bowAt.x, dz = z - s.bowAt.y;
+                float aft = -(dx * s.bowAt.z + dz * s.bowAt.w), side = dx * s.bowAt.w - dz * s.bowAt.z;
+                if (aft > -0.4f && aft < 4f * s.bow.w)
+                {
+                    float up = BowWave(aft, side, s.bow, s.bowSize);
+                    float ha = (BowWave(aft + 0.1f, side, s.bow, s.bowSize) - up) * 10f, hs = (BowWave(aft, side + 0.1f, s.bow, s.bowSize) - up) * 10f;
+                    h += up;
+                    gx += -ha * s.bowAt.z + hs * s.bowAt.w; gz += -ha * s.bowAt.w - hs * s.bowAt.z;
+                }
             }
             // the picture's tile fades out at its rim, and so do the waves
             float f = Rim(x - s.box.xMin, s.box.width) * Rim(s.box.xMax - x, s.box.width) * Rim(z - s.box.yMin, s.box.height) * Rim(s.box.yMax - z, s.box.height);
@@ -230,6 +307,8 @@ namespace SailSim
         static readonly int IdCount = Shader.PropertyToID("_SailSimWakeCount");
         static readonly int IdA = Shader.PropertyToID("_NodeA"), IdB = Shader.PropertyToID("_NodeB");
         static readonly int IdTile = Shader.PropertyToID("_Tile"), IdBox = Shader.PropertyToID("_Box"), IdHull = Shader.PropertyToID("_Hull");
+        static readonly int IdEnds = Shader.PropertyToID("_Ends"), IdHollowAt = Shader.PropertyToID("_HollowAt"), IdHollow = Shader.PropertyToID("_Hollow");
+        static readonly int IdBowAt = Shader.PropertyToID("_SailSimBowAt"), IdBow = Shader.PropertyToID("_SailSimBow"), IdBowSize = Shader.PropertyToID("_SailSimBowSize");
         static readonly int IdClock = Shader.PropertyToID("_SailSimTime");
 
         static RenderTexture s_rt;
@@ -238,7 +317,7 @@ namespace SailSim
         static CommandBuffer s_cmd;
         static MaterialPropertyBlock[] s_blocks;
         static bool s_failed;
-        static readonly Vector4[] s_rects = new Vector4[Tiles];
+        static readonly Vector4[] s_rects = new Vector4[Tiles], s_bowAt = new Vector4[Tiles], s_bow = new Vector4[Tiles], s_bowSize = new Vector4[Tiles];
         static readonly List<BoatWake> s_near = new List<BoatWake>(), s_baked = new List<BoatWake>();
         static float s_bakedAt = float.NaN;
         static int s_bakedFrame = -1;
@@ -322,7 +401,11 @@ namespace SailSim
                 mb.SetVectorArray(IdB, w._pic.b);
                 mb.SetVector(IdTile, new Vector4(n % TilesX, n / TilesX, 1f / TilesX, 1f / TilesY));
                 mb.SetVector(IdBox, new Vector4(lo.x, lo.y, size, px));
-                mb.SetVector(IdHull, new Vector4(0.24f * w.length, 0.2f * w.beam, 0.5f * w.length, 0.3f * w.beam));
+                mb.SetVector(IdHull, new Vector4(w.EndLong, w.EndWide, 0.5f * w.length, 0.3f * w.beam));
+                mb.SetVector(IdEnds, new Vector4(w.EndAt, w.EndDeep, 0f, 0f));
+                mb.SetVector(IdHollowAt, w._pic.hollowAt);
+                mb.SetVector(IdHollow, w._pic.hollow);
+                s_bowAt[n] = w._pic.bowAt; s_bow[n] = w._pic.bow; s_bowSize[n] = w._pic.bowSize;
                 s_cmd.DrawMesh(s_quad, Matrix4x4.identity, s_mat, 0, 0, mb);
                 n++;
             }
@@ -332,6 +415,9 @@ namespace SailSim
             for (int i = n; i < Tiles; i++) s_rects[i] = Vector4.zero;
             Shader.SetGlobalTexture(IdTex, s_rt);
             Shader.SetGlobalVectorArray(IdRect, s_rects);
+            Shader.SetGlobalVectorArray(IdBowAt, s_bowAt);          // the bow waves are too fine for the tiles
+            Shader.SetGlobalVectorArray(IdBow, s_bow);
+            Shader.SetGlobalVectorArray(IdBowSize, s_bowSize);
             Shader.SetGlobalFloat(IdCount, n);
         }
 

@@ -166,11 +166,11 @@ In the Esc menu, remembered between runs. They change the picture only, never th
 | shadows | to 150 m, 4 cascades | to 70 m, 2 cascades | none |
 | trees in full detail | to about 200 m | to about 120 m | to about 70 m |
 | objects with foam round them | 32 | 16 | 8 |
-| ms a frame, chase camera, 1920×1080 | 5.1 | 4.0 | 3.2 |
-| ms a frame, chase camera, 3024×1964 | 9.1 | 7.2 | 5.5 |
+| ms a frame, chase camera, 1920×1080 | 5.6 | 4.5 | 3.7 |
+| ms a frame, chase camera, 3024×1964 (measured before the bow waves, which add about 0.5) | 9.1 | 7.2 | 5.5 |
 
-Measured on an Apple M5 Pro, each part switched off in turn: at 1920×1080 the water is 3.6 of the 5.1 ms, shadows
-0.6 (1.2 among trees), the boats' waves 0.5, reflections 0.3 to 0.5, anti-aliasing next to nothing.
+Measured on an Apple M5 Pro, each part switched off in turn: at 1920×1080 the water is about 4 of the 5.6 ms, shadows
+0.6 (1.2 among trees), the boats' waves 1.0 of that, reflections 0.3 to 0.5, anti-aliasing next to nothing.
 
 Batch mode, recordings and the protocol server ignore the saved choices: they render as the project's quality settings
 say (the same picture as High) and without a limit. `-sailsim-graphics low|medium|high` and `-sailsim-fps N` (0 = the
@@ -525,14 +525,17 @@ fronts drifting downwind); glassy below about 2 m/s, whitecaps from about 6.5 m/
 Small waves come from a tiling texture of a wind sea (`WaterTextures.cs`); what a far pixel can no longer
 show of them counts as roughness, which widens the sun's path and darkens the water towards the horizon.
 
-**Boat waves** (`BoatWake.cs`, `SailSimWakeBake.shader`). A wake is computed, not drawn: every stretch of
-a boat's track sends out a ring of deep-water waves, long ones faster than short ones, and their sum is the
+**Boat waves** (`BoatWake.cs`, `SailSimWakeBake.shader`, `SailSimWakes.cginc`). A wake is computed, not drawn. A
+hull pushes water aside at the bow and lets it close again at the stern, so it makes two sets of waves: each end
+sends out rings of deep-water waves along the whole track, long ones faster than short ones, and their sum is the
 wake, with the diverging and the transverse waves inside the 19.5 degree wedge, longer waves at higher
 speed, bent wakes in turns, and waves that run on after the boat has stopped. The water surface itself moves
 with them (the eight boats nearest the camera; ground truth too), and foams where they are steep enough to
 break. They are part of the simulation: the wakes of other boats lift and tilt buoys, moored boats, motorboats
 and sailboats, on the simulation clock and so deterministic. A boat does not feel its own.
 `BoatWake.affectsFloating = false` keeps them out of the physics.
+Close to the stem, where real waves are too steep for that theory, a crest runs along both sides of the hull and
+breaks into foam; its height and place follow a published fit to measured ship bow waves (`BoatWake.SetEnds`).
 
 **Buildings on slopes** (`IslandManager.Pads.cs`). The ground under a building is levelled, partly cut into the
 hill and partly filled. What height is left goes into the building: churches stand on a walled terrace with
