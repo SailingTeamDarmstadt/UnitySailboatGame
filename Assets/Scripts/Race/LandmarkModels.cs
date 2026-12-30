@@ -15,11 +15,10 @@ namespace SailSim
         public static Material Material()
         {
             if (s_material != null) return s_material;
-            Shader sh = Shader.Find("SailSim/VertexLit");
+            Shader sh = Shader.Find("SailSim/Landmark");
             if (sh == null) sh = Shader.Find("Standard");
             s_material = new Material(sh) { name = "SailSimLandmark" };
             if (s_material.HasProperty("_Glossiness")) s_material.SetFloat("_Glossiness", 0.18f);
-            if (s_material.HasProperty("_Metallic")) s_material.SetFloat("_Metallic", 0f);
             return s_material;
         }
 
@@ -41,7 +40,7 @@ namespace SailSim
             var go = new GameObject(LandmarkBuilder.KindName(s.kind) + "_" + s.id);
             go.transform.SetParent(root, false);
             go.transform.position = new Vector3(s.x, 0f, s.z);
-            var kit = new MeshKit(s.seed);
+            var kit = new MeshKit(s.seed) { lamps = new LampKit() };   // the windows light up on their own
             switch (s.kind)
             {
                 case LandmarkKind.Lighthouse: Lighthouse(s, kit); break;
@@ -62,7 +61,7 @@ namespace SailSim
             }
             if (s.kind == LandmarkKind.Bridge) BridgeBoards(s, kit);
             kit.Emit("Mesh", go.transform, Vector3.zero);
-            AddLamps(s, go.transform);
+            AddLamps(s, kit.lamps, go.transform);
             Colliders(s, go.transform);
         }
 
@@ -112,6 +111,7 @@ namespace SailSim
             k.Frustum(new Vector3(0f, -3f, 0f), rb * 1.35f, rb * 1.3f, 3.6f, sides, s.variant == 4 ? Stone * 0.9f : Concrete);
             int bands = s.variant == 1 || s.variant == 2 ? 5 + (s.seed & 1) * 2 : s.variant == 0 ? 7 : 1;
             float y0 = 0.6f, y1 = H;
+            if (s.variant == 4) k.surface = Surface.Stone;
             for (int b = 0; b < bands; b++)
             {
                 float a0 = b / (float)bands, a1 = (b + 1) / (float)bands;
@@ -124,21 +124,50 @@ namespace SailSim
             }
             if (s.variant == 3)   // the top quarter in the accent colour
                 k.Frustum(new Vector3(0f, H * 0.8f, 0f), Mathf.Lerp(rb, rt, 0.8f) + 0.02f, rt + 0.02f, H * 0.2f, sides, s.accent, false);
-            // window slits up the tower
-            for (int w = 1; w < 4; w++)
+            // windows up the stair, turning round the tower, each lit or not; the door at its foot
+            for (int w = 1; w < 7; w++)
             {
-                float y = H * w / 4.2f;
-                float r = Mathf.Lerp(rb, rt, y / H);
-                k.Box(new Vector3(0f, y, r - 0.02f), new Vector3(0.45f, 0.9f, 0.12f), Window);
+                float y = 1f + (H - 2f) * w / 7f;
+                Vector3 d = Quaternion.Euler(0f, 137f * w, 0f) * Vector3.forward;
+                k.Window(d * (Mathf.Lerp(rb, rt, (y - 0.6f) / (H - 0.6f)) * (sides == 8 ? 0.94f : 0.99f)) + Vector3.up * y, d, Vector3.up, 0.6f, 1f, White, 0.55f, 1, 2);
             }
+            k.surface = Surface.Boards;
+            k.Box(new Vector3(0f, 1.55f, rb * 0.97f), new Vector3(1f, 2.1f, 0.25f), DarkWood);
+            k.surface = Surface.Plain;
+            k.Box(new Vector3(0f, 2.72f, rb * 0.97f + 0.15f), new Vector3(1.4f, 0.14f, 0.7f), Concrete);
             Color top = s.variant == 2 || s.variant == 4 ? Black : s.variant == 5 ? White : s.accent;
             if (s.variant == 0) top = s.accent;
             k.Frustum(new Vector3(0f, H, 0f), rt * 1.5f, rt * 1.5f, 0.35f, sides, Black, true, true);   // gallery
-            k.Torus(new Vector3(0f, H + 1.1f, 0f), rt * 1.45f, 0.05f, 16, 3, Black);                     // railing
-            k.Frustum(new Vector3(0f, H + 0.35f, 0f), rt * 0.8f, rt * 0.8f, 0.5f, sides, top, false);
-            k.Frustum(new Vector3(0f, H + 0.85f, 0f), rt * 0.78f, rt * 0.78f, 1.8f, 12, Lit, false);    // lantern
-            k.Frustum(new Vector3(0f, H + 2.65f, 0f), rt * 0.95f, 0.12f, 1.5f, 12, top);                // roof
-            k.Ball(new Vector3(0f, H + 4.25f, 0f), 0.28f, top);
+            k.Frustum(new Vector3(0f, H - 0.7f, 0f), rt * 1.02f, rt * 1.45f, 0.7f, sides, white * 0.92f, false);     // corbel under it
+            for (int i = 0; i < 16; i++)
+            {
+                Vector3 d = Quaternion.Euler(0f, 22.5f * i, 0f) * Vector3.forward * rt * 1.43f;
+                k.Tube(d + Vector3.up * (H + 0.35f), d + Vector3.up * (H + 1.4f), 0.03f, 4, Black);
+            }
+            k.Torus(new Vector3(0f, H + 0.85f, 0f), rt * 1.43f, 0.025f, 24, 3, Black);
+            k.Torus(new Vector3(0f, H + 1.4f, 0f), rt * 1.43f, 0.04f, 24, 4, Black);
+            k.Frustum(new Vector3(0f, H + 0.35f, 0f), rt * 0.8f, rt * 0.8f, 0.5f, 16, top, false);
+            // the lantern: glass between bars, a domed roof with its vent and lightning rod
+            k.surface = Surface.Glass;
+            k.Frustum(new Vector3(0f, H + 0.85f, 0f), rt * 0.76f, rt * 0.76f, 1.8f, 16, new Color(0.62f, 0.68f, 0.64f), false);
+            k.surface = Surface.Plain;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 d = Quaternion.Euler(0f, 45f * i, 0f) * Vector3.forward * rt * 0.77f, e = Quaternion.Euler(0f, 45f * i + 45f, 0f) * Vector3.forward * rt * 0.77f;
+                k.Tube(d + Vector3.up * (H + 0.85f), e + Vector3.up * (H + 2.65f), 0.03f, 4, top);
+                k.Tube(e + Vector3.up * (H + 0.85f), d + Vector3.up * (H + 2.65f), 0.03f, 4, top);
+            }
+            k.surface = Surface.Gloss;
+            k.Frustum(new Vector3(0f, H + 2.6f, 0f), rt * 0.95f, rt * 0.95f, 0.12f, 16, top, false, true);
+            float dome = 0.62f * rt + 0.4f;
+            for (int i = 0; i < 5; i++)
+            {
+                float a0 = 0.5f * Mathf.PI * i / 5f, a1 = 0.5f * Mathf.PI * (i + 1) / 5f;
+                k.Frustum(new Vector3(0f, H + 2.72f + dome * Mathf.Sin(a0), 0f), rt * 0.93f * Mathf.Cos(a0), Mathf.Max(0.02f, rt * 0.93f * Mathf.Cos(a1)), dome * (Mathf.Sin(a1) - Mathf.Sin(a0)), 16, top, false);
+            }
+            k.Ball(new Vector3(0f, H + 2.85f + dome, 0f), 0.22f, top);
+            k.Tube(new Vector3(0f, H + 2.85f + dome, 0f), new Vector3(0f, H + 4.5f + 0.2f * dome, 0f), 0.025f, 4, Black);
+            k.surface = Surface.Plain;
             if (s.parts.Length > 1) House(k, s, s.parts[1], s.variant == 4 ? s.main : White, new Color(0.62f, 0.2f, 0.15f), 0);
         }
 
@@ -172,7 +201,9 @@ namespace SailSim
                 if (p.type >= 2) { k.Frame(Local(s, p), p.heading); SmallBoat(k, p.length, p.type == 2, s.seed + (int)(p.x * 7f), 0); continue; }
                 k.Frame(Local(s, p), p.heading);
                 float L = p.length, W = p.width, y = 0f;
+                if (s.variant != 1) k.surface = Surface.Boards;     // laid across the pier
                 k.BoxB(new Vector3(0f, y - 0.3f, 0f), new Vector3(W, 0.3f, L), deck);
+                k.surface = Surface.Plain;
                 k.BoxB(new Vector3(-0.4f * W, y - 0.75f, 0f), new Vector3(0.25f, 0.45f, L), pile);
                 k.BoxB(new Vector3(0.4f * W, y - 0.75f, 0f), new Vector3(0.25f, 0.45f, L), pile);
                 float step = s.variant == 1 ? 7f : 4.5f;
@@ -213,7 +244,9 @@ namespace SailSim
                 if (p.type == 9) continue;   // footprint only
                 k.Frame(Local(s, p), p.heading);
                 if (p.type >= 2) { SmallBoat(k, p.length, p.type == 2, s.seed + 31 * (b++), 1); continue; }
+                if (s.variant == 1) k.surface = Surface.Boards;
                 k.BoxB(new Vector3(0f, -0.25f, 0f), new Vector3(p.width, 0.6f, p.length), top);
+                k.surface = Surface.Plain;
                 if (p.type == 0)
                 {
                     int n = Mathf.Max(2, Mathf.RoundToInt(p.length / 20f) + 1);
@@ -293,13 +326,7 @@ namespace SailSim
                     case 1:
                     {
                         float L = p.length, W = p.width;
-                        k.BoxB(new Vector3(0f, -1.5f, 0f), new Vector3(W, 2.8f, L), s.main);
-                        k.BoxB(new Vector3(0f, 1.3f, 0f), new Vector3(W, 0.12f, L), Concrete);
-                        k.BoxB(new Vector3(0f, 1.3f, -0.25f * L), new Vector3(W * 0.8f, 5.2f, L * 0.36f), White);
-                        k.Box(new Vector3(0f, 5.2f, -0.25f * L), new Vector3(W * 0.82f, 0.9f, L * 0.37f), Window);
-                        for (int i = 0; i < 4; i++)
-                            k.Frustum(new Vector3((i % 2 - 0.5f) * W * 0.45f, 1.3f, 0.1f * L + (i / 2) * 0.22f * L), 1.6f, 1.6f, 4.5f, 10, s.accent);
-                        k.Frustum(new Vector3(0f, 6.5f, -0.25f * L), 0.08f, 0.05f, 5f, 4, Galv);
+                        Barge(k, s, L, W);
                         break;
                     }
                     case 2:
@@ -327,118 +354,6 @@ namespace SailSim
                         break;
                     }
                 }
-            }
-        }
-
-        /// <summary>A boat on a mooring: part 0 (round, width the circle it swings in; type 0 sail, 1 motor; length the
-        /// boat). It weathervanes round the mooring and rides the waves (MooredBoatMotion).</summary>
-        static void MooredBoat(LandmarkSpec s, Transform t)
-        {
-            LandmarkPart p = s.parts[0];
-            var boat = new GameObject("Boat");
-            boat.transform.SetParent(t, false);
-            var kit = new MeshKit(s.seed);
-            kit.Frame(Vector3.zero, 0f);
-            float beam;
-            SmallBoat(kit, p.length, p.type == 0, s.seed, 2, s.main, s.accent, out beam);
-            kit.Emit("Mesh", boat.transform, Vector3.zero);
-            var lamps = new LampKit();
-            SmallBoatLamps(lamps, p.length, p.type == 0, true, s.seed % 3 == 0);
-            lamps.Emit(boat.transform);
-            var rb = boat.AddComponent<Rigidbody>();
-            rb.isKinematic = true;
-            rb.interpolation = RigidbodyInterpolation.Interpolate;
-            var bc = boat.AddComponent<BoxCollider>();
-            bc.size = new Vector3(beam, 2f, p.length);
-            bc.center = new Vector3(0f, 0.3f, 0f);
-            var m = boat.AddComponent<MooredBoatMotion>();
-            m.mooring = new Vector2(s.x, s.z);
-            m.reach = 3f + 0.5f * p.length;
-            m.yaw = s.heading;
-        }
-
-        static readonly Color[] HullColours =
-        {
-            new Color(0.95f, 0.95f, 0.94f), new Color(0.95f, 0.95f, 0.94f), new Color(0.93f, 0.92f, 0.88f),
-            new Color(0.1f, 0.16f, 0.32f), new Color(0.55f, 0.1f, 0.08f), new Color(0.12f, 0.3f, 0.2f), new Color(0.15f, 0.15f, 0.16f),
-        };
-        static readonly Color[] CoverColours =
-        {
-            new Color(0.1f, 0.2f, 0.45f), new Color(0.85f, 0.8f, 0.68f), new Color(0.15f, 0.15f, 0.16f), new Color(0.6f, 0.12f, 0.1f),
-        };
-
-        static void SmallBoat(MeshKit k, float L, bool sail, int seed, int salt)
-        {
-            var r = new SmallRng((uint)(seed * 7 + salt * 131) ^ 0xB0A7u);
-            Color hull = HullColours[(int)(r.Next01() * HullColours.Length) % HullColours.Length];
-            Color cover = CoverColours[(int)(r.Next01() * CoverColours.Length) % CoverColours.Length];
-            float beam;
-            SmallBoat(k, L, sail, seed, salt, hull, cover, out beam);
-        }
-
-        static float SmallBoatBeam(float L, bool sail) { return L * (sail ? 0.32f : 0.36f); }
-
-        /// <summary>The deck's outline (convex, clockwise from the bow; x to starboard, y forward).</summary>
-        static Vector2[] SmallBoatDeck(float L, float B)
-        {
-            return new[]
-            {
-                new Vector2(0f, 0.5f * L), new Vector2(0.32f * B, 0.33f * L), new Vector2(0.5f * B, 0.08f * L), new Vector2(0.5f * B, -0.22f * L),
-                new Vector2(0.42f * B, -0.5f * L), new Vector2(-0.42f * B, -0.5f * L), new Vector2(-0.5f * B, -0.22f * L), new Vector2(-0.5f * B, 0.08f * L),
-                new Vector2(-0.32f * B, 0.33f * L),
-            };
-        }
-
-        /// <summary>An upright prism over a convex outline (clockwise seen from above), for a collider.</summary>
-        static Mesh Prism(Vector2[] o, float y0, float y1)
-        {
-            int n = o.Length;
-            var v = new Vector3[2 * n];
-            var t = new List<int>();
-            for (int i = 0; i < n; i++)
-            {
-                v[i] = new Vector3(o[i].x, y1, o[i].y);
-                v[n + i] = new Vector3(o[i].x, y0, o[i].y);
-                int j = (i + 1) % n;
-                t.AddRange(new[] { i, n + i, j, j, n + i, n + j });
-                if (i > 1) t.AddRange(new[] { 0, i - 1, i, n, n + i, n + i - 1 });
-            }
-            var m = new Mesh { name = "BoatCollider", vertices = v, triangles = t.ToArray() };
-            m.RecalculateBounds();
-            return m;
-        }
-
-        /// <summary>A small boat in the current frame, bow along +z, waterline at y 0: hull, deck, cabin; a mast, boom and
-        /// sail cover, or a motor boat's cabin and windscreen.</summary>
-        static void SmallBoat(MeshKit k, float L, bool sail, int seed, int salt, Color hull, Color cover, out float beam)
-        {
-            float B = SmallBoatBeam(L, sail), f = 0.07f * L + 0.35f;
-            beam = B;
-            Vector2[] deck = SmallBoatDeck(L, B);
-            var bottom = new Vector2[deck.Length];
-            for (int i = 0; i < deck.Length; i++) bottom[i] = new Vector2(deck[i].x * 0.5f, deck[i].y * 0.9f);
-            Color deckCol = new Color(0.86f, 0.84f, 0.78f);
-            k.Extrude(deck, f, bottom, -0.5f, hull, deckCol, true);
-            var band = new Vector2[deck.Length];   // a darker boot top round the waterline
-            for (int i = 0; i < deck.Length; i++) band[i] = Vector2.Lerp(bottom[i], deck[i], 0.6f) * 1.01f;
-            k.Extrude(band, 0.12f, bottom, -0.5f, Antifouling, new Color(0f, 0f, 0f, 0f), false);
-            if (sail)
-            {
-                k.BoxB(new Vector3(0f, f, -0.08f * L), new Vector3(0.55f * B, 0.5f, 0.32f * L), deckCol);
-                k.Box(new Vector3(0f, f + 0.28f, -0.08f * L), new Vector3(0.55f * B + 0.03f, 0.14f, 0.22f * L), Window);
-                float mz = 0.1f * L, mh = 1.3f * L;
-                k.Frustum(new Vector3(0f, f + 0.5f, mz), 0.07f, 0.05f, mh, 6, new Color(0.82f, 0.83f, 0.85f));
-                k.Beam(new Vector3(0f, f + 1.35f, mz), new Vector3(0f, f + 1.35f, -0.36f * L), 0.09f, 0.09f, new Color(0.8f, 0.8f, 0.82f));
-                k.Beam(new Vector3(0f, f + 1.55f, mz - 0.1f), new Vector3(0f, f + 1.5f, -0.33f * L), 0.3f, 0.34f, cover);
-                k.Beam(new Vector3(0f, f + 0.5f + mh, mz), new Vector3(0f, f + 0.2f, 0.49f * L), 0.03f, 0.03f, Black);   // forestay
-            }
-            else
-            {
-                k.BoxB(new Vector3(0f, f, -0.12f * L), new Vector3(0.72f * B, 1.05f, 0.38f * L), White);
-                k.Box(new Vector3(0f, f + 0.7f, -0.12f * L), new Vector3(0.72f * B + 0.04f, 0.38f, 0.33f * L), Window);
-                k.Box(new Vector3(0f, f + 0.7f, 0.07f * L + 0.02f), new Vector3(0.62f * B, 0.4f, 0.06f), Window);
-                k.BoxB(new Vector3(0f, f + 1.05f, -0.15f * L), new Vector3(0.5f * B, 0.1f, 0.25f * L), cover);
-                k.Frustum(new Vector3(0f, f + 1.15f, -0.2f * L), 0.03f, 0.02f, 1.4f, 4, White);
             }
         }
 
@@ -480,74 +395,6 @@ namespace SailSim
         {
             Color[] a = hut ? HutWalls : Walls;
             return a[(int)(r.Next01() * a.Length) % a.Length];
-        }
-
-        /// <summary>A house in the part's frame: walls from 2.5 m below the ground (slopes), a gable roof along its
-        /// length, windows, a door and a chimney. type 1: a boathouse, open to the water at +z; type 2: a beach hut.</summary>
-        static void House(MeshKit k, LandmarkSpec s, LandmarkPart p, Color wall, Color roof, int type)
-        {
-            k.Frame(Local(s, p), p.heading);
-            float L = p.length, W = p.width, H = p.height;
-            float sink = type == 1 ? 1.5f : 2.5f;
-            k.BoxB(new Vector3(0f, -sink, 0f), new Vector3(W, H + sink, L), wall);
-            float rise = type == 2 ? 0.45f * W : W * (0.35f + 0.25f * Frac(p.x * 0.37f + p.z * 0.11f));
-            k.Gable(new Vector3(0f, H, 0f), L + 0.5f, W + 0.6f, rise, roof, wall);
-            if (type == 2)
-            {
-                k.Box(new Vector3(0f, 0.95f, 0.5f * L + 0.02f), new Vector3(0.8f, 1.7f, 0.06f), White);
-                k.BoxB(new Vector3(0f, -0.6f, 0.5f * L + 0.5f), new Vector3(W, 0.6f, 1f), Wood);   // a little deck
-                return;
-            }
-            if (type == 1)
-            {
-                k.Box(new Vector3(0f, 1.1f, 0.5f * L + 0.02f), new Vector3(0.75f * W, 2.6f, 0.06f), Window * 0.6f);
-                k.BoxB(new Vector3(0f, H * 0.95f, 0.5f * L + 0.02f), new Vector3(0.9f * W, 0.25f, 0.06f), White);
-                return;
-            }
-            int floors = H > 4.6f ? 2 : 1;
-            int per = Mathf.Max(1, Mathf.FloorToInt(L / 3.2f));
-            for (int f = 0; f < floors; f++)
-            {
-                float y = floors == 1 ? 0.55f * H : (f == 0 ? 1.5f : H - 1.3f);
-                for (int i = 0; i < per; i++)
-                {
-                    float z = -0.5f * L + L * (i + 0.5f) / per;
-                    if (f == 0 && i == per / 2) { k.Box(new Vector3(0.5f * W + 0.02f, 1.05f, z), new Vector3(0.06f, 2.1f, 1f), DarkWood); continue; }
-                    k.Box(new Vector3(0.5f * W + 0.02f, y, z), new Vector3(0.06f, 1.1f, 0.9f), Window);
-                    k.Box(new Vector3(-0.5f * W - 0.02f, y, z), new Vector3(0.06f, 1.1f, 0.9f), Window);
-                }
-                k.Box(new Vector3(0f, y, 0.5f * L + 0.02f), new Vector3(0.9f, 1.1f, 0.06f), Window);
-                k.Box(new Vector3(0f, y, -0.5f * L - 0.02f), new Vector3(0.9f, 1.1f, 0.06f), Window);
-            }
-            if (L > 6f) k.BoxB(new Vector3(0.18f * W, H + 0.3f * rise, 0.25f * L), new Vector3(0.6f, 0.9f * rise, 0.6f), new Color(0.45f, 0.25f, 0.2f));
-        }
-
-        static float Frac(float v) { return v - Mathf.Floor(v); }
-
-        /// <summary>Part 0 the nave (y ground, length, width, wall height), part 1 the tower (height to the spire's foot,
-        /// width its side).</summary>
-        static void Church(LandmarkSpec s, MeshKit k)
-        {
-            LandmarkPart n = s.parts[0], t = s.parts[1];
-            k.Frame(Local(s, n), n.heading);
-            k.BoxB(new Vector3(0f, -2.5f, 0f), new Vector3(n.width, n.height + 2.5f, n.length), s.main);
-            k.Gable(new Vector3(0f, n.height, 0f), n.length + 0.4f, n.width + 0.6f, 0.62f * n.width, s.accent, s.main);
-            int w = Mathf.Max(2, Mathf.RoundToInt(n.length / 4f));
-            for (int i = 0; i < w; i++)
-            {
-                float z = -0.5f * n.length + n.length * (i + 0.5f) / w;
-                k.Box(new Vector3(0.5f * n.width + 0.02f, 0.5f * n.height, z), new Vector3(0.06f, 0.55f * n.height, 1f), Window);
-                k.Box(new Vector3(-0.5f * n.width - 0.02f, 0.5f * n.height, z), new Vector3(0.06f, 0.55f * n.height, 1f), Window);
-            }
-            k.Frame(Local(s, t), t.heading);
-            float T = t.width;
-            k.BoxB(new Vector3(0f, -2.5f, 0f), new Vector3(T, t.height + 2.5f, T), s.main);
-            k.Box(new Vector3(0f, t.height - 2f, 0.5f * T + 0.02f), new Vector3(1f, 1.8f, 0.06f), Window);
-            k.Box(new Vector3(0f, t.height - 2f, -0.5f * T - 0.02f), new Vector3(1f, 1.8f, 0.06f), Window);
-            k.Box(new Vector3(0.5f * T + 0.02f, t.height - 2f, 0f), new Vector3(0.06f, 1.8f, 1f), Window);
-            k.Box(new Vector3(-0.5f * T - 0.02f, t.height - 2f, 0f), new Vector3(0.06f, 1.8f, 1f), Window);
-            Color spire = s.variant == 1 ? new Color(0.36f, 0.56f, 0.48f) : s.accent;
-            k.Pyramid(new Vector3(0f, t.height, 0f), T + 0.4f, T + 0.4f, 1.1f * t.height * (s.variant == 2 ? 0.5f : 0.75f), spire);
         }
 
         // ------------------------------------------------------------------ the river
@@ -634,20 +481,45 @@ namespace SailSim
             k.Frustum(new Vector3(0f, -4f, 0f), 3.3f, 3.2f, 20f, 16, new Color(0.95f, 0.78f, 0.1f), false);
             k.Frustum(new Vector3(0f, 16f, 0f), 6f, 6f, 0.5f, 16, Galv, true, true);
             k.Frustum(new Vector3(0f, 16.5f, 0f), 2.7f, 1.7f, hub - 18.5f, 16, White);
-            k.BoxB(new Vector3(0f, hub - 2.2f, -2.5f), new Vector3(4.2f, 4.2f, 12f), White);
+            k.surface = Surface.Gloss;
+            k.Cabin(new Vector3(0f, hub - 2.2f, -2.5f), new Vector3(4.2f, 4.2f, 12f), 1.2f, 0.5f, 1.2f, 0.25f, 0.6f, White, White);
+            k.Box(new Vector3(0f, hub + 2.25f, -6.2f), new Vector3(3.6f, 0.5f, 1.4f), Galv);     // cooler, and what the lights stand on
+            k.surface = Surface.Plain;
+            for (int i = 0; i < 12; i++)        // the platform's railing, the boat landing below it
+            {
+                Vector3 d = Quaternion.Euler(0f, 30f * i, 0f) * Vector3.forward * 5.85f;
+                k.Tube(d + Vector3.up * 16.5f, d + Vector3.up * 17.6f, 0.05f, 4, Galv);
+            }
+            k.Torus(new Vector3(0f, 17.6f, 0f), 5.85f, 0.06f, 24, 4, Galv);
+            for (int i = -1; i <= 1; i += 2) k.Tube(new Vector3(i * 0.9f, -2f, 3.9f), new Vector3(i * 0.9f, 16f, 3.9f), 0.18f, 6, new Color(0.95f, 0.78f, 0.1f));
             var rotor = new GameObject("Rotor");
             rotor.transform.SetParent(t, false);
             rotor.transform.localPosition = new Vector3(0f, hub, 0f) + Quaternion.Euler(0f, p.heading, 0f) * new Vector3(0f, 0f, 4.2f);
             rotor.transform.localRotation = Quaternion.Euler(0f, p.heading, 0f);
-            var rk = new MeshKit(s.seed + 1);
+            var rk = new MeshKit(s.seed + 1) { surface = Surface.Gloss, jitter = 0f };
             rk.M = Matrix4x4.Rotate(Quaternion.Euler(90f, 0f, 0f));            // the spinner: a cone built up +y, turned to +z
             rk.Frustum(new Vector3(0f, -1f, 0f), 1.9f, 0.2f, 3.2f, 12, White);
             for (int b = 0; b < 3; b++)
             {
                 rk.M = Matrix4x4.Rotate(Quaternion.Euler(0f, 0f, b * 120f));
-                // a tapered blade from the hub out along +y: a beam from the root to mid span, a thinner one to the tip
-                rk.Beam(new Vector3(0f, 1.2f, 0.2f), new Vector3(0f, 0.35f * R, 0.2f), 2.8f, 0.6f, White);
-                rk.Beam(new Vector3(0f, 0.35f * R, 0.2f), new Vector3(0f, R, 0.2f), 1.4f, 0.3f, White);
+                // a blade: round at the root, widest at a fifth of its length, then a thin, twisted aerofoil to the tip
+                float[] at = { 0.02f, 0.06f, 0.12f, 0.2f, 0.35f, 0.55f, 0.75f, 0.92f, 1f };
+                float[] chord = { 0.036f, 0.038f, 0.055f, 0.066f, 0.054f, 0.038f, 0.026f, 0.017f, 0.004f };
+                float[] thick = { 1f, 0.95f, 0.5f, 0.3f, 0.24f, 0.2f, 0.18f, 0.16f, 0.16f };
+                float[] twist = { 0f, 6f, 13f, 13f, 9f, 5f, 2f, 0f, -1f };
+                var rings = new Vector3[at.Length][];
+                for (int i = 0; i < at.Length; i++)
+                {
+                    rings[i] = new Vector3[10];
+                    Quaternion q = Quaternion.Euler(0f, twist[i], 0f);
+                    for (int j = 0; j < 10; j++)
+                    {
+                        float a = 2f * Mathf.PI * j / 10f, c = chord[i] * R;
+                        float taper = Mathf.Lerp(1f, 0.55f + 0.45f * Mathf.Cos(a), 1f - thick[i]);      // sharp behind
+                        rings[i][j] = q * new Vector3((0.5f * Mathf.Cos(a) - 0.2f * (1f - thick[i])) * c, 0f, 0.5f * Mathf.Sin(a) * c * thick[i] * taper) + new Vector3(0f, at[i] * R, 0.2f);
+                    }
+                }
+                rk.Loft(rings, new[] { White }, true, false, true);
             }
             rk.M = Matrix4x4.identity;
             rk.Ball(Vector3.zero, 1.6f, White);
@@ -655,72 +527,6 @@ namespace SailSim
             var spin = rotor.AddComponent<TurbineRotor>();
             spin.rpm = 9f + (s.seed & 7) * 0.6f;
             spin.phase = (s.seed % 120);
-        }
-
-        /// <summary>Part 0: the hull (length, width, height freeboard, heading the bow). Variants: 0 container ship, 1 bulk
-        /// carrier with cranes, 2 tanker.</summary>
-        static void Ship(LandmarkSpec s, MeshKit k)
-        {
-            LandmarkPart p = s.parts[0];
-            float L = p.length, B = p.width, F = p.height;
-            k.Frame(Vector3.zero, p.heading);
-            var deck = new[]
-            {
-                new Vector2(0f, 0.5f * L), new Vector2(0.3f * B, 0.44f * L), new Vector2(0.5f * B, 0.3f * L), new Vector2(0.5f * B, -0.42f * L),
-                new Vector2(0.42f * B, -0.5f * L), new Vector2(-0.42f * B, -0.5f * L), new Vector2(-0.5f * B, -0.42f * L), new Vector2(-0.5f * B, 0.3f * L),
-                new Vector2(-0.3f * B, 0.44f * L),
-            };
-            var low = new Vector2[deck.Length];
-            for (int i = 0; i < deck.Length; i++) low[i] = new Vector2(deck[i].x * 0.97f, deck[i].y * 0.97f);
-            k.Extrude(deck, F, low, 1.5f, s.main, new Color(0.45f, 0.18f, 0.14f), false);
-            k.Extrude(low, 1.5f, low, -4f, Antifouling, new Color(0f, 0f, 0f, 0f), false);
-            // superstructure aft, a funnel behind it
-            float zs = -0.5f * L + 0.12f * L, hs = s.variant == 2 ? 14f : 16f;
-            k.BoxB(new Vector3(0f, F, zs), new Vector3(0.82f * B, hs, 0.08f * L), White);
-            for (int d = 1; d <= 5; d++)
-                k.Box(new Vector3(0f, F + hs * d / 5.6f, zs + 0.04f * L + 0.02f), new Vector3(0.7f * B, 0.9f, 0.06f), Window);
-            k.BoxB(new Vector3(0f, F + hs, zs), new Vector3(B, 2.6f, 0.06f * L), White);
-            k.Box(new Vector3(0f, F + hs + 1.4f, zs + 0.03f * L + 0.02f), new Vector3(0.95f * B, 1f, 0.06f), Window);
-            // the funnel stands on the deck, against the back of the superstructure, and tops it by 8 m
-            k.BoxB(new Vector3(0f, F, zs - 0.065f * L), new Vector3(0.2f * B, hs + 8f, 0.05f * L), s.accent);
-            k.BoxB(new Vector3(0f, F + hs + 5.5f, zs - 0.065f * L), new Vector3(0.205f * B, 1.4f, 0.052f * L), Black);
-            float z0 = zs + 0.07f * L, z1 = 0.5f * L - 0.12f * L;
-            if (s.variant == 0)
-            {
-                Color[] boxes =
-                {
-                    new Color(0.7f, 0.15f, 0.1f), new Color(0.15f, 0.3f, 0.6f), new Color(0.2f, 0.45f, 0.3f), new Color(0.85f, 0.6f, 0.15f),
-                    new Color(0.6f, 0.6f, 0.62f), new Color(0.9f, 0.9f, 0.88f), new Color(0.35f, 0.2f, 0.15f), new Color(0.15f, 0.55f, 0.6f),
-                };
-                int rows = Mathf.Max(4, Mathf.FloorToInt((B - 2f) / 2.5f));
-                for (float z = z0; z + 12.2f < z1; z += 13f)
-                    for (int r = 0; r < rows; r++)
-                    {
-                        int tiers = 1 + (int)(k.Rand(0f, 4.99f));
-                        float x = -0.5f * rows * 2.5f + 2.5f * (r + 0.5f);
-                        k.BoxB(new Vector3(x, F, z + 6.1f), new Vector3(2.42f, 2.6f * tiers, 12.1f), boxes[(int)(k.Rand(0f, 7.99f))]);
-                    }
-            }
-            else if (s.variant == 1)
-            {
-                int h = 0;
-                for (float z = z0 + 2f; z + 14f < z1; z += 18f, h++)
-                {
-                    k.BoxB(new Vector3(0f, F, z + 7f), new Vector3(0.75f * B, 1.6f, 13f), s.accent * 0.9f);
-                    if (h % 2 == 1)
-                    {
-                        k.Frustum(new Vector3(0.3f * B, F, z - 2f), 0.9f, 0.8f, 10f, 8, new Color(0.9f, 0.75f, 0.15f));
-                        k.Beam(new Vector3(0.3f * B, F + 9f, z - 2f), new Vector3(-0.1f * B, F + 14f, z + 14f), 0.6f, 0.6f, new Color(0.9f, 0.75f, 0.15f));
-                    }
-                }
-            }
-            else
-            {
-                k.BoxB(new Vector3(0f, F, 0.5f * (z0 + z1)), new Vector3(1.4f, 1.6f, z1 - z0), Galv);
-                k.BoxB(new Vector3(0f, F, 0.5f * (z0 + z1)), new Vector3(0.7f * B, 1.2f, 6f), Galv);
-            }
-            k.Frustum(new Vector3(0f, F, 0.43f * L), 0.25f, 0.2f, 12f, 6, White);
-            k.Frustum(new Vector3(0f, F, -0.49f * L), 0.12f, 0.08f, SternStaff, 5, White);   // carries the after anchor light
         }
     }
 

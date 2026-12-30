@@ -77,6 +77,9 @@ Appearance          // Apply(spec, map) once per world after EnsureSun, before i
                     // Current, Look (what was drawn), ProtocolJson(); null spec = the default look
 Lamps, LampKit      // lights on marks, boats and landmarks (SailSimLamp.shader): a LampKit collects the lamps of one
                     // object into one mesh; Appearance.Apply switches them all by Look.navLights / houseLights
+MeshKit             // vertex-coloured models of landmarks and vessels in one mesh: boxes, lofted hulls, rounded cabins, roofs,
+                    // Window (glass, frame and, by its own draw, light); surface picks the detail SailSimLandmark.shader
+                    // draws (tiles, boards, brick, stone, glass, gloss paint, corrugated steel)
 RainCurtain         // rain mesh that follows the camera about to render (SailSimRain.shader)
 ```
 
@@ -89,6 +92,8 @@ public struct BoatControls {
 }
 public interface IBoatControlSource { BoatControls GetControls(); }
 
+BoatModels          // what boats look like, visuals only: the sailboat's fittings, the NPC boats (a model by name), the
+                    // committee boat; hull shape and rig dimensions stay in HullShape and BoatGeometry
 [RequireComponent(typeof(Rigidbody))]
 public class Sailboat : MonoBehaviour {
     public IBoatControlSource ControlSource { get; set; }  // null => neutral controls

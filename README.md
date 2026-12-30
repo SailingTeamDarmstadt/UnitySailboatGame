@@ -475,13 +475,14 @@ visibility under 1000 m by day only the navigation lights (KVR rule 20). They fo
 | what | lights |
 |---|---|
 | sailing boats | three-colour lantern at the masthead (KVR 25): green and red over 112.5° each, white astern |
-| motor boats | masthead, side and stern lights (KVR 23); the pilot boat white over red (KVR 29) |
+| motor boats | masthead, side and stern lights (KVR 23); the pilot boat white over red (KVR 29); the jet ski side lights and one white light astern |
 | at anchor | white all round (KVR 30): committee boats, moored boats from 7 m; ships two, the after one lower, and lit decks |
 | buoys | characters of SeeSchStrO Anlage I: laterals red or green (Fl, Fl(2), Oc(2), Iso, Q), cardinals white (Q or VQ: north without a pause, east 3, south 6 and a long flash, west 9), isolated danger white Fl(2), safe water white Iso, special and course marks yellow Fl. Spars, poles, mooring balls and fishing floats are unlit |
 | lighthouses, beacons, breakwaters | white with a character of its own; as the paint says; fixed red or green by the side of the entrance |
 | wind turbines | red "Feuer W, rot" on the nacelle, all in step, fixed red on the tower above 150 m; yellow at the platform |
 | bridges | street lamps, and a lit yellow diamond (a board by day) over the opening to pass through |
-| ashore and farms | windows, door, pier and marina lamps, a floodlit church tower; the fish farm's barge (its corner buoys flash yellow) |
+| ashore and farms | door, pier and marina lamps, a floodlit church tower with a lit clock; the fish farm's barge (its corner buoys flash yellow) |
+| windows | of houses, churches, lighthouses, boathouses, barges, ships and cabins: every window is lit or dark by its own draw from the landmark's seed, a house with few or many of them; a ship's bridge stays dark |
 
 The rhythms run on sim time. Lamps are glows, not light sources: they do not light up what is round
 them, but they show in the water and carry further through fog than the things they hang on. Ground

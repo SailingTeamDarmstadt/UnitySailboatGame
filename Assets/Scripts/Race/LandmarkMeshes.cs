@@ -7,19 +7,41 @@ namespace SailSim
     /// <summary>
     /// Collects low-poly, vertex-coloured geometry (boxes, frusta, roofs, rings, extruded outlines) into one mesh, in a
     /// movable frame. Faces are flat shaded, each with a slightly varied colour (weathering), drawn with
-    /// SailSim/VertexLit: one draw call per landmark.
+    /// SailSim/Landmark: one draw call per landmark.
     /// </summary>
-    sealed class MeshKit
+    sealed partial class MeshKit
     {
         readonly List<Vector3> _v = new List<Vector3>(1024);
         readonly List<Vector3> _n = new List<Vector3>(1024);
+        readonly List<Vector3> _uv = new List<Vector3>(1024);
         readonly List<Color> _c = new List<Color>(1024);
         readonly List<int> _t = new List<int>(2048);
         public Matrix4x4 M = Matrix4x4.identity;
         SmallRng _rng;
         public float jitter = 0.05f;
 
-        public MeshKit(int seed) { _rng = new SmallRng((uint)seed ^ 0x5A17u); }
+        public MeshKit(int seed)
+        {
+            _rng = new SmallRng((uint)seed ^ 0x5A17u);
+            _light = new SmallRng((uint)seed ^ 0x11A7u);
+        }
+
+        /// <summary>Adds a vertex given in the frame.</summary>
+        void Vertex(Vector3 p, Vector3 n, Vector2 uv, Color c)
+        {
+            _v.Add(M.MultiplyPoint3x4(p));
+            _n.Add(M.MultiplyVector(n).normalized);
+            _uv.Add(new Vector3(uv.x, uv.y, (float)surface));
+            _c.Add(c);
+        }
+
+        /// <summary>m along a face: x level, y up its slope.</summary>
+        static Vector2 FaceUv(Vector3 p, Vector3 n)
+        {
+            Vector3 x = Vector3.Cross(Vector3.up, n);
+            x = x.sqrMagnitude < 1e-3f ? Vector3.right : x.normalized;
+            return new Vector2(Vector3.Dot(p, x), Vector3.Dot(p, Vector3.Cross(n, x)));
+        }
 
         public int VertexCount { get { return _v.Count; } }
 
@@ -37,30 +59,24 @@ namespace SailSim
 
         public void Tri(Vector3 a, Vector3 b, Vector3 c, Color col)
         {
-            a = M.MultiplyPoint3x4(a); b = M.MultiplyPoint3x4(b); c = M.MultiplyPoint3x4(c);
             Vector3 n = Vector3.Cross(b - a, c - a);
             if (n.sqrMagnitude < 1e-12f) return;
             n.Normalize();
             col = Vary(col);
             int i = _v.Count;
-            _v.Add(a); _v.Add(b); _v.Add(c);
-            _n.Add(n); _n.Add(n); _n.Add(n);
-            _c.Add(col); _c.Add(col); _c.Add(col);
+            Vertex(a, n, FaceUv(a, n), col); Vertex(b, n, FaceUv(b, n), col); Vertex(c, n, FaceUv(c, n), col);
             _t.Add(i); _t.Add(i + 1); _t.Add(i + 2);
         }
 
         /// <summary>A quad a b c d (clockwise seen from the front, Unity's winding).</summary>
         public void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col)
         {
-            a = M.MultiplyPoint3x4(a); b = M.MultiplyPoint3x4(b); c = M.MultiplyPoint3x4(c); d = M.MultiplyPoint3x4(d);
             Vector3 n = Vector3.Cross(b - a, c - a) + Vector3.Cross(c - a, d - a);
             if (n.sqrMagnitude < 1e-12f) return;
             n.Normalize();
             col = Vary(col);
             int i = _v.Count;
-            _v.Add(a); _v.Add(b); _v.Add(c); _v.Add(d);
-            _n.Add(n); _n.Add(n); _n.Add(n); _n.Add(n);
-            _c.Add(col); _c.Add(col); _c.Add(col); _c.Add(col);
+            Vertex(a, n, FaceUv(a, n), col); Vertex(b, n, FaceUv(b, n), col); Vertex(c, n, FaceUv(c, n), col); Vertex(d, n, FaceUv(d, n), col);
             _t.Add(i); _t.Add(i + 1); _t.Add(i + 2);
             _t.Add(i); _t.Add(i + 2); _t.Add(i + 3);
         }
@@ -113,10 +129,9 @@ namespace SailSim
                 Vector3 b0 = bc + d0 * rb, b1 = bc + d1 * rb, t0 = top + d0 * rt, t1 = top + d1 * rt;
                 Vector3 n0 = (d0 + new Vector3(0f, slope, 0f)).normalized, n1 = (d1 + new Vector3(0f, slope, 0f)).normalized;
                 int k = _v.Count;
-                _v.Add(M.MultiplyPoint3x4(b0)); _v.Add(M.MultiplyPoint3x4(t0)); _v.Add(M.MultiplyPoint3x4(t1)); _v.Add(M.MultiplyPoint3x4(b1));
-                Vector3 m0 = M.MultiplyVector(n0).normalized, m1 = M.MultiplyVector(n1).normalized;
-                _n.Add(m0); _n.Add(m0); _n.Add(m1); _n.Add(m1);
-                _c.Add(col); _c.Add(col); _c.Add(col); _c.Add(col);
+                float u0 = a0 * rb, u1 = a1 * rb;
+                Vertex(b0, n0, new Vector2(u0, bc.y), col); Vertex(t0, n0, new Vector2(u0, top.y), col);
+                Vertex(t1, n1, new Vector2(u1, top.y), col); Vertex(b1, n1, new Vector2(u1, bc.y), col);
                 _t.Add(k); _t.Add(k + 2); _t.Add(k + 1);
                 _t.Add(k); _t.Add(k + 3); _t.Add(k + 2);
                 if (capTop && rt > 0f) Tri(top, t0, t1, col);
@@ -236,6 +251,7 @@ namespace SailSim
             m.SetVertices(_v);
             m.SetNormals(_n);
             m.SetColors(_c);
+            m.SetUVs(0, _uv);
             m.SetTriangles(_t, 0);
             m.RecalculateBounds();
             return m;

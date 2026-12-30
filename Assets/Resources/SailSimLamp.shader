@@ -32,7 +32,7 @@ Shader "SailSim/Lamp"
                 float4 uv : TEXCOORD0;       // xy corner (-1..1), z glow radius (m), w 0 navigation light, 1 street lamp, 2 pane
                 float4 rhythm : TEXCOORD1;   // cycle (s, 0 fixed), flashes, flash period (s), flash length (s, negative: eclipses)
                 float4 sector : TEXCOORD2;   // centre (rad, object space, 0 = +z), half width (rad, 0 = all round), long flash (s), phase (s)
-                float4 extra : TEXCOORD3;    // x: m pulled towards the camera, out of the lantern round it
+                float4 extra : TEXCOORD3;    // x: m pulled towards the camera, out of the lantern round it; y 1: the shine of a window, for far off
             };
 
             struct v2f
@@ -73,9 +73,11 @@ Shader "SailSim/Lamp"
                 on *= 1.0 - smoothstep(_SailSimLamps.z * reach, max(_SailSimLamps.w, 1.0) * reach, d);
                 on *= lerp(smoothstep(0.5, 2.5, d), 1.0, pane);     // no glare in a camera mounted at the lamp
 
+                on *= lerp(1.0, smoothstep(25.0, 90.0, d), v.extra.y);   // near, the lit pane itself is seen
+
                 if (pane > 0.5)
                 {
-                    vp *= 0.997;                                    // in front of its wall at any distance
+                    vp *= 0.9995;                                   // in front of its wall at any distance
                 }
                 else
                 {
@@ -84,7 +86,7 @@ Shader "SailSim/Lamp"
                     float pix = 2.0 / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y);
                     float least = length(vp) * max(0.007, 2.5 * pix);
                     float r = max(v.uv.z * (1.0 + 1.5 * _SailSimLampGlow), least);
-                    core = 0.2 * max(v.uv.z, least) / r;             // fog widens the halo, not the lamp
+                    core = lerp(0.2 * max(v.uv.z, least) / r, 0.001, v.extra.y);             // fog widens the halo, not the lamp
                     // on the waves a light is drawn out into a streak towards the viewer
                     vp.xy += v.uv.xy * r * lerp(float2(1.0, 1.0), float2(1.3, 5.0), _SailSimLampMirror);
                 }

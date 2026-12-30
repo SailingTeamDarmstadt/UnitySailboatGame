@@ -153,6 +153,14 @@ namespace SailSim
             _m = Matrix4x4.TRS(origin, Quaternion.Euler(0f, headingDeg, 0f), Vector3.one);
         }
 
+        public void Frame(Matrix4x4 m) { _m = m; }
+
+        /// <summary>The faint shine round a lit window: what is left of it from far off, on when it is dark.</summary>
+        public void Shine(Vector3 p, Color colour, float radius)
+        {
+            Glow(p, colour * 0.9f, radius, LightRhythm.Fixed, Vector4.zero, 0.1f, 1f, 1f);
+        }
+
         /// <summary>A light seen from all round. radius: of its glow, m; pull: m from its centre to outside the lantern.</summary>
         public void Lamp(Vector3 p, Color colour, float radius, LightRhythm rhythm, float pull = 0.15f)
         {
@@ -172,13 +180,13 @@ namespace SailSim
             Glow(p, Lamps.Warm, radius, LightRhythm.Fixed, Vector4.zero, pull, 1f);
         }
 
-        void Glow(Vector3 p, Color c, float radius, LightRhythm r, Vector4 sector, float pull, float group)
+        void Glow(Vector3 p, Color c, float radius, LightRhythm r, Vector4 sector, float pull, float group, float far = 0f)
         {
             p = _m.MultiplyPoint3x4(p);
             sector.z = r.longFlash;
             sector.w = phase;
             for (int i = 0; i < 4; i++)
-                Vertex(p, c, new Vector4(i == 0 || i == 3 ? -1f : 1f, i < 2 ? -1f : 1f, radius, group), new Vector4(r.cycle, r.count, r.period, r.on), sector, pull);
+                Vertex(p, c, new Vector4(i == 0 || i == 3 ? -1f : 1f, i < 2 ? -1f : 1f, radius, group), new Vector4(r.cycle, r.count, r.period, r.on), sector, pull, far);
             Quad();
         }
 
@@ -187,6 +195,15 @@ namespace SailSim
         {
             c.a = 0.92f;
             Panel(centre, halfWidth, halfHeight, c, c);
+        }
+
+        /// <summary>A lit pane between two level edges of different width (a slice of an arch).</summary>
+        public void Pane(Vector3 bottom, Vector3 halfBottom, Vector3 top, Vector3 halfTop, Color c)
+        {
+            c.a = 0.92f;
+            Vector3[] p = { bottom - halfBottom, bottom + halfBottom, top + halfTop, top - halfTop };
+            foreach (Vector3 q in p) Vertex(_m.MultiplyPoint3x4(q), c, new Vector4(0f, 0f, 0f, 2f), Vector4.zero, Vector4.zero, 0f);
+            Quad();
         }
 
         /// <summary>A wall lit from below: light added to it, fading upwards.</summary>
@@ -207,9 +224,9 @@ namespace SailSim
             Quad();
         }
 
-        void Vertex(Vector3 p, Color c, Vector4 uv, Vector4 rhythm, Vector4 sector, float pull)
+        void Vertex(Vector3 p, Color c, Vector4 uv, Vector4 rhythm, Vector4 sector, float pull, float far = 0f)
         {
-            _v.Add(p); _c.Add(c); _uv.Add(uv); _rhythm.Add(rhythm); _sector.Add(sector); _extra.Add(new Vector4(pull, 0f, 0f, 0f));
+            _v.Add(p); _c.Add(c); _uv.Add(uv); _rhythm.Add(rhythm); _sector.Add(sector); _extra.Add(new Vector4(pull, far, 0f, 0f));
         }
 
         void Quad()

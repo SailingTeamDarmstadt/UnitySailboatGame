@@ -468,10 +468,6 @@ namespace SailSim
     {
         static readonly Color BarrelRed = new Color(0.78f, 0.12f, 0.07f);
         static readonly Color BarrelBlue = new Color(0.1f, 0.25f, 0.65f);
-        static readonly Color Dark = new Color(0.1f, 0.1f, 0.12f);
-        static readonly Color Bottom = new Color(0.15f, 0.15f, 0.18f);
-        static readonly Color Deck = new Color(0.86f, 0.84f, 0.78f);
-        static readonly Color Glass = new Color(0.2f, 0.3f, 0.38f);
 
         static readonly Color Rock = new Color(0.36f, 0.34f, 0.33f);
 
@@ -687,40 +683,7 @@ namespace SailSim
             box.center = new Vector3(0f, 0.3f, 0f);
             box.size = new Vector3(2f, 1.3f, 5.6f);
 
-            var visuals = new GameObject("Visuals").transform;
-            visuals.SetParent(root.transform, false);
-            visuals.localScale = new Vector3(0.85f, 0.85f, 0.85f);
-            Material hull = HazardMaterials.Solid(spec.hull);
-            var hullGo = new GameObject("Hull");
-            hullGo.transform.SetParent(visuals, false);
-            hullGo.AddComponent<MeshFilter>().sharedMesh = HullMeshBuilder.BuildHull();
-            hullGo.AddComponent<MeshRenderer>().sharedMaterials = new[]
-                { HazardMaterials.Solid(Bottom), HazardMaterials.Solid(spec.stripe), hull, hull };
-            var deckGo = new GameObject("Deck");
-            deckGo.transform.SetParent(visuals, false);
-            deckGo.AddComponent<MeshFilter>().sharedMesh = HullMeshBuilder.BuildDeck();
-            deckGo.AddComponent<MeshRenderer>().sharedMaterial = HazardMaterials.Solid(Deck);
-
-            float deckY = HullShape.SheerY(HullShape.T(0f));
-            Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 0.35f, 0.2f), new Vector3(1.4f, 0.7f, 1.3f), spec.hull);
-            Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 0.85f, 0.75f), new Vector3(1.35f, 0.45f, 0.06f), Glass,
-                Quaternion.Euler(-30f, 0f, 0f));
-            Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 0.25f, -3.2f), new Vector3(0.45f, 1f, 0.55f), Dark);
-
-            // under way (KVR rule 23): a masthead light over 225 deg ahead, side lights over 112.5 deg each, a stern light
-            // over 135 deg; a pilot vessel shows white over red all round instead of the masthead light (rule 29)
-            Prim(PrimitiveType.Cube, visuals, new Vector3(0f, deckY + 1.3f, -0.2f), new Vector3(0.07f, 1.2f, 0.07f), Deck);
-            var lamps = new LampKit();
-            if (spec.pilot)
-            {
-                lamps.Lamp(new Vector3(0f, deckY + 2f, -0.2f), Lamps.White, 0.6f, LightRhythm.Fixed);
-                lamps.Lamp(new Vector3(0f, deckY + 1.5f, -0.2f), Lamps.Red, 0.6f, LightRhythm.Fixed);
-            }
-            else lamps.Sector(new Vector3(0f, deckY + 2f, -0.2f), Lamps.White, 0.6f, 0f, 225f);
-            lamps.Sector(new Vector3(0.76f, deckY + 0.6f, 0.5f), Lamps.Green, 0.5f, 56.25f, 112.5f);
-            lamps.Sector(new Vector3(-0.76f, deckY + 0.6f, 0.5f), Lamps.Red, 0.5f, -56.25f, 112.5f);
-            lamps.Sector(new Vector3(0f, deckY + 0.85f, -3.2f), Lamps.White, 0.5f, 180f, 135f);
-            lamps.Emit(visuals);
+            BoatModels.MotorCraft(spec, root.transform);
 
             var wake = root.AddComponent<BoatWake>();
             wake.writeWaterRidge = false;
@@ -728,23 +691,6 @@ namespace SailSim
             var npc = root.AddComponent<NpcBoat>();
             npc.Init(spec);
             return npc;
-        }
-
-        static void Prim(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Color color)
-        {
-            Prim(type, parent, pos, scale, color, Quaternion.identity);
-        }
-
-        static void Prim(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Color color, Quaternion rot)
-        {
-            var go = GameObject.CreatePrimitive(type);
-            var c = go.GetComponent<Collider>();
-            if (c != null) Object.DestroyImmediate(c);
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = pos;
-            go.transform.localRotation = rot;
-            go.transform.localScale = scale;
-            go.GetComponent<MeshRenderer>().sharedMaterial = HazardMaterials.Solid(color);
         }
     }
 }

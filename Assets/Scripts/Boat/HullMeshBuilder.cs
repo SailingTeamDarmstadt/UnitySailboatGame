@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace SailSim
 {
-    /// <summary>Procedural meshes for the boat (hull, deck, sail). Triangles are oriented so normals face outward.</summary>
+    /// <summary>Procedural meshes for the boat (hull, sail). Triangles are oriented so normals face outward.</summary>
     public static class HullMeshBuilder
     {
         public const int SubmeshBottom = 0;
@@ -117,64 +117,24 @@ namespace SailSim
             tris.Add(a); tris.Add(b); tris.Add(c);
         }
 
-        /// <summary>Slightly crowned deck following the sheer line.</summary>
-        public static Mesh BuildDeck(int stations = 34)
-        {
-            var verts = new List<Vector3>();
-            var tris = new List<int>();
-            for (int i = 0; i < stations; i++)
-            {
-                float t = -1f + 2f * i / (stations - 1);
-                float z = t * HullShape.HalfLength;
-                float h = HullShape.SheerY(t);
-                float hb = HullShape.HalfBeam(t);
-                verts.Add(new Vector3(hb, h, z));
-                verts.Add(new Vector3(0f, h + DeckCrown * hb / HullShape.MaxHalfBeam, z));
-                verts.Add(new Vector3(-hb, h, z));
-            }
-            for (int i = 0; i < stations - 1; i++)
-            {
-                for (int j = 0; j < 2; j++)
-                {
-                    int a = i * 3 + j, b = i * 3 + j + 1, c = (i + 1) * 3 + j, d = (i + 1) * 3 + j + 1;
-                    AddTriOriented(verts, tris, a, c, b, Vector3.up);
-                    AddTriOriented(verts, tris, b, c, d, Vector3.up);
-                }
-            }
-            var mesh = new Mesh();
-            mesh.name = "Deck";
-            mesh.SetVertices(verts);
-            mesh.SetTriangles(tris, 0);
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
-            return mesh;
-        }
-
         /// <summary>
-        /// Triangular, cambered mainsail in boom-pivot space: tack at the origin, luff up +Y, foot along -Z.
-        /// Camber bulges toward +X (flip with a negative x scale). Both sides are built (separate vertices).
+        /// Cambered mainsail in boom-pivot space: tack at the origin, luff up +Y, foot along -Z, the leech rounded out
+        /// by its battens. Camber bulges toward +X (flip with a negative x scale). Both sides are built (separate
+        /// vertices). Submeshes: 0 cloth, 1 battens, seams and the bolt rope along the edges.
         /// </summary>
-        public static Mesh BuildSail(float luff, float foot, float camberDepth = 0.09f, int rows = 10, int cols = 6)
+        public static Mesh BuildSail(float luff, float foot, float camberDepth = 0.09f, int rows = 16, int cols = 8)
         {
-            const float headChord = 0.12f;
             var verts = new List<Vector3>();
             var tris = new List<int>();
+            var trim = new List<int>();
             int perRow = cols + 1;
 
             for (int side = 0; side < 2; side++)
             {
                 int baseIdx = verts.Count;
                 for (int r = 0; r <= rows; r++)
-                {
-                    float hf = r / (float)rows;
-                    float chord = Mathf.Lerp(foot, headChord, hf);
                     for (int c = 0; c <= cols; c++)
-                    {
-                        float u = c / (float)cols;
-                        float x = camberDepth * chord * 4f * u * (1f - u) * (1f - 0.3f * hf);
-                        verts.Add(new Vector3(x, 0.05f + hf * luff, -u * chord));
-                    }
-                }
+                        verts.Add(SailPoint(luff, foot, camberDepth, c / (float)cols, r / (float)rows));
                 Vector3 outward = side == 0 ? Vector3.right : Vector3.left;
                 for (int r = 0; r < rows; r++)
                 {
@@ -188,15 +148,51 @@ namespace SailSim
                         AddTriOriented(verts, tris, b, cc, d, outward);
                     }
                 }
+                for (int i = 1; i <= 4; i++)        // full battens, square to the leech more than to the luff
+                    SailStrip(verts, trim, luff, foot, camberDepth, outward, new Vector2(0.02f, 0.2f * i + 0.03f), new Vector2(1f, 0.2f * i - 0.01f), 0.055f);
+                for (int i = 0; i < 5; i++)         // seams between them
+                    SailStrip(verts, trim, luff, foot, camberDepth, outward, new Vector2(0.02f, 0.2f * i + 0.125f), new Vector2(1f, 0.2f * i + 0.09f), 0.014f);
+                SailStrip(verts, trim, luff, foot, camberDepth, outward, new Vector2(1f, 0f), new Vector2(1f, 1f), 0.03f);
+                SailStrip(verts, trim, luff, foot, camberDepth, outward, new Vector2(0f, 0.004f), new Vector2(1f, 0.004f), 0.05f);
             }
 
             var mesh = new Mesh();
             mesh.name = "Mainsail";
             mesh.SetVertices(verts);
+            mesh.subMeshCount = 2;
             mesh.SetTriangles(tris, 0);
+            mesh.SetTriangles(trim, 1);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             return mesh;
+        }
+
+        /// <summary>The sail's surface: u 0 luff - 1 leech, h 0 foot - 1 head.</summary>
+        static Vector3 SailPoint(float luff, float foot, float camberDepth, float u, float h)
+        {
+            const float headChord = 0.12f, roach = 0.24f;
+            float chord = Mathf.Lerp(foot, headChord, h) + roach * Mathf.Sin(Mathf.PI * Mathf.Pow(h, 0.85f));
+            return new Vector3(camberDepth * chord * 4f * u * (1f - u) * (1f - 0.3f * h), 0.05f + h * luff, -u * chord);
+        }
+
+        /// <summary>A strip w wide on one side of the sail from a to b (u, h), lying just off the cloth.</summary>
+        static void SailStrip(List<Vector3> verts, List<int> tris, float luff, float foot, float camberDepth, Vector3 outward, Vector2 a, Vector2 b, float w)
+        {
+            const int N = 8;
+            int k = verts.Count;
+            Vector3 d = SailPoint(luff, foot, 0f, b.x, b.y) - SailPoint(luff, foot, 0f, a.x, a.y);
+            Vector3 across = Vector3.Cross(d, Vector3.right).normalized * (0.5f * w);
+            for (int i = 0; i <= N; i++)
+            {
+                Vector2 q = Vector2.Lerp(a, b, i / (float)N);
+                Vector3 p = SailPoint(luff, foot, camberDepth, q.x, q.y) + 0.006f * outward;
+                verts.Add(p - across);
+                verts.Add(p + across);
+                if (i == 0) continue;
+                int v = k + 2 * i;
+                AddTriOriented(verts, tris, v - 2, v, v - 1, outward);
+                AddTriOriented(verts, tris, v - 1, v, v + 1, outward);
+            }
         }
     }
 }

@@ -110,7 +110,6 @@ namespace SailSim
         static readonly Color White = new Color(0.94f, 0.94f, 0.95f);
         static readonly Color Grey = new Color(0.35f, 0.36f, 0.38f);
         static readonly Color Blue = new Color(0.08f, 0.2f, 0.65f);
-        static readonly Color Wood = new Color(0.5f, 0.36f, 0.2f);
 
         public static FloatingMark Create(MarkSpec spec, Transform parent)
         {
@@ -167,7 +166,7 @@ namespace SailSim
                     lampY = 5.2f;
                     break;
                 case MarkKind.CommitteeBoat:
-                    CommitteeBoat(t);
+                    CommitteeBoat(t, spec.id);
                     var box = root.AddComponent<BoxCollider>();
                     box.center = new Vector3(0f, 0.6f, 0f);
                     box.size = new Vector3(3.2f, 2.4f, 10f);
@@ -237,23 +236,13 @@ namespace SailSim
                 new Vector3(flagSize.x, flagSize.y, 0.03f), flag);
         }
 
-        static void CommitteeBoat(Transform t)
+        static void CommitteeBoat(Transform t, string id)
         {
-            // ~10 m motor launch, bow towards local +Z
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 0.25f, -0.4f), new Vector3(3.0f, 1.3f, 8.4f), White);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 0.25f, 4.0f), new Vector3(2.1f, 1.3f, 2.1f), White,
-                Quaternion.Euler(0f, 45f, 0f));
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, -0.3f, 0f), new Vector3(3.04f, 0.3f, 8.6f), Blue);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 0.93f, -0.4f), new Vector3(2.8f, 0.08f, 8.2f), Wood);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 1.9f, 0.8f), new Vector3(2.3f, 1.9f, 3.0f), White);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 2.2f, 2.32f), new Vector3(2.0f, 0.7f, 0.05f), Black);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 2.9f, 0.6f), new Vector3(2.5f, 0.1f, 3.6f), White);
+            BoatModels.CommitteeBoat(t, (int)(Hash(id) & 0x7FFFFFFF), Blue);
             // signal mast with the orange line flag and the blue "on station" flag
-            Prim(PrimitiveType.Cylinder, t, new Vector3(0f, 5.0f, 0.4f), new Vector3(0.1f, 2.1f, 0.1f), Grey);
             // the flags fly downwind from the mast (WindFlag), whichever way the boat lies
             Prim(PrimitiveType.Cube, WindFlag.Pivot(t, new Vector3(0.06f, 7.05f, 0.4f)), new Vector3(0.7f, -0.45f, 0f), new Vector3(1.4f, 0.9f, 0.03f), Orange);
             Prim(PrimitiveType.Cube, WindFlag.Pivot(t, new Vector3(0.06f, 5.75f, 0.4f)), new Vector3(0.55f, -0.375f, 0f), new Vector3(1.1f, 0.75f, 0.03f), Blue);
-            Prim(PrimitiveType.Cube, t, new Vector3(0f, 6.0f, 0.4f), new Vector3(2.6f, 0.05f, 0.05f), Grey);
         }
 
         static void Capsule(GameObject root, float radius, float height, float centreY)
