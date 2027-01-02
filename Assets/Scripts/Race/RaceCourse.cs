@@ -36,6 +36,8 @@ namespace SailSim
         public string label;
         /// <summary>How the buoy looks (shape, colours, size, a number on it); null = its kind's own look.</summary>
         public BuoyLook look;
+        /// <summary>No light on it, whatever its kind: a scenario's own buoys, told apart by their paint alone.</summary>
+        public bool unlit;
 
         public MarkSpec() { }
 

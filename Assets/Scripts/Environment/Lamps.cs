@@ -93,12 +93,14 @@ namespace SailSim
 
         /// <summary>
         /// The light a mark carries; false for the unlit ones: spar buoys, poles, withies, mooring buoys and fishing
-        /// floats. Course marks have a yellow light, as special marks do.
+        /// floats, and a scenario's own buoys (<see cref="MarkSpec.unlit"/>). Course marks have a yellow light, as
+        /// special marks do.
         /// </summary>
         public static bool OfMark(MarkSpec m, uint hash, out Color colour, out LightRhythm rhythm)
         {
             colour = White;
             rhythm = LightRhythm.Fixed;
+            if (m.unlit) return false;
             BuoyLook look = BuoyLook.Of(m);
             if (look == null) return m.kind == MarkKind.CommitteeBoat;          // at anchor: a white all-round light
             switch (look.shape)

@@ -973,7 +973,7 @@ namespace SailSim.Protocol
             foreach (MarkSpec own in Scenarios.BuoyMarks(m))
                 if (!names.Contains(own.id)) marks.Add(own);
             foreach (BuoySpec b in buoys)
-                marks.Add(new MarkSpec(b.id, b.Kind, b.position.x, b.position.y, "Buoy") { look = b.look });
+                marks.Add(new MarkSpec(b.id, b.Kind, b.position.x, b.position.y, "Buoy") { look = b.look, unlit = true });
             if (course == null)
             {
                 m.marks = marks.ToArray();
