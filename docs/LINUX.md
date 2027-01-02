@@ -34,8 +34,26 @@ xvfb-run -a -s "-screen 0 1280x1024x24" Linux/SailSim.x86_64 -batchmode -force-g
   much faster.
 - Needs (Debian/Ubuntu names): `xvfb`, `libgl1-mesa-dri`, `libglu1-mesa`.
 
-Rendering on an NVIDIA GPU (Vulkan, no display) may be faster but depends on the node's drivers;
-not tested yet.
+Rendering on an NVIDIA GPU (`-force-vulkan`, no display needed) should be much faster but depends on the
+node's drivers; the test below finds out. Unity refuses Vulkan devices that are really the processor
+(Mesa's lavapipe: "Forced renderer 21 is not supported"), so software drawing needs OpenGL and Xvfb.
+
+## Testing a cluster's drawing
+
+`Tools/cluster/drawing_test.py` tries each way of drawing on a node, says which device really drew, and
+measures one and several simulators on one GPU, without and with the masks, and the disks. It needs only the node's own Python (3.9 or
+newer): nothing to install, no internet. `drawing_test.sbatch` runs it as a job, set up for TU Darmstadt's
+Lichtenberg cluster (one RTX 6000; other cards with `--gres`).
+
+Put both files and the unpacked `Linux/` in one folder on the cluster's scratch space, then:
+
+```sh
+sbatch drawing_test.sbatch                      # one RTX 6000
+sbatch --gres=gpu:h100:1 drawing_test.sbatch    # another card
+```
+
+`drawing-test-<job>.txt` has the report; `results-<job>.tar.gz` also the logs and a few pictures. If the nodes
+have no Vulkan loader, a `libvulkan.so.1` in a folder `libs/` next to the script is used.
 
 ## On a SLURM cluster
 
@@ -60,4 +78,4 @@ kill $SIM
 ```
 
 Open questions for a given cluster: whether `xvfb-run` and Mesa are installed (else an Apptainer
-container with them), and whether GPU nodes allow Vulkan rendering.
+container with them), and whether GPU nodes allow Vulkan rendering (the test above answers both).
