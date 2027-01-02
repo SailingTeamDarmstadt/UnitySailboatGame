@@ -223,11 +223,14 @@ namespace SailSim
             if (m == null || m._key == null || m._key != KeyOf(next)) return;
             m.water = null;
             m.transform.SetParent(null);
+            // its colliders leave the physics scene with the old world and come back where a fresh build makes them
+            // (BuildSession activates it): left in, boat contacts sometimes differ from one load to the next
+            m.gameObject.SetActive(false);
             DontDestroyOnLoad(m.gameObject);
             s_kept = m;
         }
 
-        /// <summary>The ground carried over, now part of `scene`, if it is `map`'s; else null.</summary>
+        /// <summary>The ground carried over, now part of `scene` and still inactive, if it is `map`'s; else null.</summary>
         public static IslandManager TakeKept(RaceMapDefinition map, UnityEngine.SceneManagement.Scene scene)
         {
             IslandManager m = s_kept;
