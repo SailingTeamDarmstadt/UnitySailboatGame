@@ -182,6 +182,68 @@ namespace SailSim
             Rebuild();
         }
 
+        // ------------------------------------------------------------------ kept between sessions
+
+        /// <summary>
+        /// Building the ground is nearly all the time a session takes to load, and it follows from the map's islands
+        /// alone (not from the weather, the wind or the buoys). So when the next session has the same islands, the
+        /// built ground is carried over the scene reload: <see cref="Keep"/> before it, <see cref="TakeKept"/> after.
+        /// A river's flow goes with it, into the new scene's environment.
+        /// </summary>
+        static IslandManager s_kept;
+        string _key;            // what this ground was built from; null: not to be kept
+
+        [System.Serializable]
+        class GroundKey
+        {
+            public IslandSpec[] islands;
+            public LandSpec land;
+            public GroundPad[] pads;
+            public Vector3[] treeClear;
+            public float seabed, maxHeight;
+        }
+
+        static string KeyOf(RaceMapDefinition map)
+        {
+            if (map == null) return null;
+            return JsonUtility.ToJson(new GroundKey
+            {
+                islands = map.islands, land = LandUsed(map.land) ? map.land : null, pads = LandmarkBuilder.Pads(map), treeClear = LandmarkBuilder.TreeClearings(map),
+                seabed = map.seabedDepth, maxHeight = map.maxIslandHeight,
+            });
+        }
+
+        /// <summary>Remember what this ground is about to be built from, so that it can be kept.</summary>
+        public void MarkKeepable(RaceMapDefinition map) { _key = KeyOf(map); }
+
+        /// <summary>Before the scene is reloaded for `next`: carry the ground over if it is the same.</summary>
+        public static void Keep(RaceMapDefinition next)
+        {
+            IslandManager m = Instance;
+            if (m == null || m._key == null || m._key != KeyOf(next)) return;
+            m.water = null;
+            m.transform.SetParent(null);
+            DontDestroyOnLoad(m.gameObject);
+            s_kept = m;
+        }
+
+        /// <summary>The ground carried over, now part of `scene`, if it is `map`'s; else null.</summary>
+        public static IslandManager TakeKept(RaceMapDefinition map, UnityEngine.SceneManagement.Scene scene)
+        {
+            IslandManager m = s_kept;
+            s_kept = null;
+            if (m == null) return null;
+            if (m._key != KeyOf(map))
+            {
+                Destroy(m.gameObject);
+                return null;
+            }
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(m.gameObject, scene);
+            Instance = m;
+            if (m._flow != null && EnvironmentManager.Instance != null) EnvironmentManager.Instance.AddCurrent(m._flow);
+            return m;
+        }
+
         void OnDestroy()
         {
             ClearObjects();

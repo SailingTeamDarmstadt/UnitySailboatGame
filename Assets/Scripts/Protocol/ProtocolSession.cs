@@ -264,6 +264,7 @@ namespace SailSim.Protocol
             _framesSinceBuilt = -1;
             _oldBoot = GameBootstrap.Instance;
             GameBootstrap.Session = plan.setup;
+            IslandManager.Keep(plan.setup.map);
             GameBootstrap.ReloadScene();
         }
 
@@ -891,13 +892,18 @@ namespace SailSim.Protocol
             {
                 // images are PNGs, top row first; pixel (x, y) from the top left
                 msg.Add("classes", GroundTruth.ClassLegend());
+                string segPng = null, instPng = null, depthPng = null;
+                System.Threading.Tasks.Parallel.Invoke(      // packing the images is most of the work
+                    () => { if (seg) segPng = Convert.ToBase64String(GroundTruth.ClassPng(gt)); },
+                    () => { if (inst) instPng = Convert.ToBase64String(GroundTruth.InstancePng(gt)); },
+                    () => { if (depth) depthPng = Convert.ToBase64String(GroundTruth.DistancePng(gt, DepthUnit)); });
                 if (seg) msg.Add("segmentation", new JsonObject().Add("encoding", "png").Add("bits", 8)
-                    .Add("data", Convert.ToBase64String(GroundTruth.ClassPng(gt))));
+                    .Add("data", segPng));
                 if (inst) msg.Add("instance", new JsonObject().Add("encoding", "png").Add("bits", 16)
-                    .Add("data", Convert.ToBase64String(GroundTruth.InstancePng(gt))));
+                    .Add("data", instPng));
                 if (depth) msg.Add("depth", new JsonObject().Add("encoding", "png").Add("bits", 16).Add("unit", DepthUnit)
                     .Add("meaning", "distance from the camera along the view ray, m = value * unit; 0 = sky, 65535 = that far or more")
-                    .Add("data", Convert.ToBase64String(GroundTruth.DistancePng(gt, DepthUnit))));
+                    .Add("data", depthPng));
                 if (inst || boxes) msg.Add("objects", ObjectsJson(GroundTruth.Objects(gt)));
             }
             Send(msg);

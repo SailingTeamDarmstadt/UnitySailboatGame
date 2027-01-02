@@ -445,6 +445,14 @@ namespace SailSim
             Environment.waves = s.waves;
             Environment.MarkDirty();
             RaceMap = s.map;
+            IslandManager kept = IslandManager.TakeKept(RaceMap, gameObject.scene);
+            if (kept != null)
+            {
+                Destroy(islandsGo);         // never active: nothing was built
+                islandsGo = kept.gameObject;
+                Islands = kept;
+            }
+            else Islands.MarkKeepable(RaceMap);
             Islands.authored = RaceMap.islands;
             Islands.authoredOnly = true;
             Islands.land = RaceMap.land;

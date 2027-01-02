@@ -227,6 +227,9 @@ count and bracket each tick. A protocol `reset` (SimTime back to 0) calls `Reset
 marks, barrels, motorboats and whales so their SimTime-keyed state starts over. `Whale.BoatThrown`
 reports whale hits.
 
+When the next session has the same islands, the built ground is carried over the reload (`IslandManager.Keep`,
+`TakeKept`): building it is nearly all the time a load takes. A river's current goes with it.
+
 ### Integration (owned by the integrator – do not write these)
 
 `Assets/Scripts/GameBootstrap.cs`, `Assets/Scripts/Sim/*`, `Assets/Editor/*`,

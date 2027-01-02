@@ -91,6 +91,13 @@ namespace SailSim
             public float renderMs;
         }
 
+        /// <summary>What one strip of a frame shows of an instance.</summary>
+        sealed class Seen
+        {
+            public int pixels, x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
+            public float minDist = float.MaxValue;
+        }
+
         sealed class Entry
         {
             public Renderer r;
@@ -107,6 +114,7 @@ namespace SailSim
         static Material s_mat, s_waterMat;
         static RenderTexture s_rt;
         static Texture2D s_read;
+        static Vector4[] s_pixels;
         static CommandBuffer s_cmd;
         static Mesh s_plane;
         static readonly Dictionary<int, Entry> s_entries = new Dictionary<int, Entry>();
@@ -197,8 +205,7 @@ namespace SailSim
             RenderTexture prev = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(cmd);
             RenderTexture.active = s_rt;
-            s_read.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
-            s_read.Apply(false);
+            s_read.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);     // no Apply: only read here, never drawn
             RenderTexture.active = prev;
 
             var f = new Frame
@@ -208,27 +215,55 @@ namespace SailSim
                 items = s_items,
             };
             foreach (Item it in s_items) { it.pixels = 0; it.x0 = int.MaxValue; it.y0 = int.MaxValue; it.x1 = -1; it.y1 = -1; it.minDist = float.MaxValue; }
-            Color[] px = s_read.GetPixels();
-            for (int i = 0, n = width * height; i < n; i++)
+            // every pixel, the rows shared out over the processor's cores; each strip counts its own, added up after
+            int count = width * height, strips = Mathf.Clamp(System.Environment.ProcessorCount, 1, 16);
+            if (s_pixels == null || s_pixels.Length != count) s_pixels = new Vector4[count];
+            s_read.GetRawTextureData<Vector4>().CopyTo(s_pixels);
+            Vector4[] px = s_pixels;
+            var found = new Dictionary<int, Seen>[strips];
+            System.Threading.Tasks.Parallel.For(0, strips, k =>
             {
-                int c = Mathf.Clamp(Mathf.RoundToInt(px[i].r), 0, 255);
-                int inst = Mathf.Clamp(Mathf.RoundToInt(px[i].g), 0, 65535);
-                float d = px[i].b;
-                f.cls[i] = (byte)c;
-                f.instance[i] = (ushort)inst;
-                f.distance[i] = c == (int)Class.Sky ? 0f : d;
-                Item it;
-                if (inst != 0 && s_byInstance.TryGetValue(inst, out it))
+                var mine = found[k] = new Dictionary<int, Seen>();
+                Seen cur = null;
+                int curInst = 0;
+                for (int row = (int)((long)height * k / strips), end = (int)((long)height * (k + 1) / strips); row < end; row++)
                 {
-                    int x = i % width, y = height - 1 - i / width;   // image pixels, top row 0
-                    it.pixels++;
-                    if (x < it.x0) it.x0 = x;
-                    if (x > it.x1) it.x1 = x;
-                    if (y < it.y0) it.y0 = y;
-                    if (y > it.y1) it.y1 = y;
-                    if (d < it.minDist) it.minDist = d;
+                    int y = height - 1 - row;      // image pixels, top row 0
+                    for (int x = 0, i = row * width; x < width; x++, i++)
+                    {
+                        Vector4 p = px[i];
+                        int c = Mathf.Clamp(Mathf.RoundToInt(p.x), 0, 255);
+                        f.cls[i] = (byte)c;
+                        f.distance[i] = c == (int)Class.Sky ? 0f : p.z;
+                        if (p.y == 0f) continue;   // no instance (the array is zero already)
+                        int inst = Mathf.Clamp(Mathf.RoundToInt(p.y), 0, 65535);
+                        f.instance[i] = (ushort)inst;
+                        if (inst == 0) continue;
+                        if (inst != curInst)
+                        {
+                            curInst = inst;
+                            if (!mine.TryGetValue(inst, out cur)) mine[inst] = cur = new Seen();
+                        }
+                        cur.pixels++;
+                        if (x < cur.x0) cur.x0 = x;
+                        if (x > cur.x1) cur.x1 = x;
+                        if (y < cur.y0) cur.y0 = y;
+                        if (y > cur.y1) cur.y1 = y;
+                        if (p.z < cur.minDist) cur.minDist = p.z;
+                    }
                 }
-            }
+            });
+            foreach (Dictionary<int, Seen> strip in found)
+                foreach (KeyValuePair<int, Seen> kv in strip)
+                {
+                    Item it;
+                    if (!s_byInstance.TryGetValue(kv.Key, out it)) continue;
+                    Seen b = kv.Value;
+                    it.pixels += b.pixels;
+                    it.x0 = Mathf.Min(it.x0, b.x0); it.x1 = Mathf.Max(it.x1, b.x1);
+                    it.y0 = Mathf.Min(it.y0, b.y0); it.y1 = Mathf.Max(it.y1, b.y1);
+                    it.minDist = Mathf.Min(it.minDist, b.minDist);
+                }
             f.renderMs = (float)watch.Elapsed.TotalMilliseconds;
             return f;
         }
