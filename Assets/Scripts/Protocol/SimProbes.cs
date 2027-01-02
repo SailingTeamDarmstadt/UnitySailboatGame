@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace SailSim.Protocol
 {
@@ -19,6 +20,20 @@ namespace SailSim.Protocol
     {
         public Action Tick;
         void FixedUpdate() { if (Tick != null) Tick(); }
+    }
+
+    /// <summary>
+    /// The physics step of a world with a physics scene of its own (<see cref="GameBootstrap.ReloadScene"/>), which
+    /// Unity does not step: after every other FixedUpdate, where Unity steps the default one.
+    /// </summary>
+    [DefaultExecutionOrder(20000)]
+    public class PhysicsStep : MonoBehaviour
+    {
+        void FixedUpdate()
+        {
+            PhysicsScene world = SceneManager.GetActiveScene().GetPhysicsScene();
+            if (world.IsValid() && world != Physics.defaultPhysicsScene) world.Simulate(Time.fixedDeltaTime);
+        }
     }
 
     /// <summary>

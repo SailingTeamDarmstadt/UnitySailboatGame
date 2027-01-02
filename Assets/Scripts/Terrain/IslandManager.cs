@@ -223,8 +223,8 @@ namespace SailSim
             if (m == null || m._key == null || m._key != KeyOf(next)) return;
             m.water = null;
             m.transform.SetParent(null);
-            // its colliders leave the physics scene with the old world and come back where a fresh build makes them
-            // (BuildSession activates it): left in, boat contacts sometimes differ from one load to the next
+            // its colliders leave the old world's physics scene and join the new one where a fresh build makes them
+            // (BuildSession activates it)
             m.gameObject.SetActive(false);
             DontDestroyOnLoad(m.gameObject);
             s_kept = m;

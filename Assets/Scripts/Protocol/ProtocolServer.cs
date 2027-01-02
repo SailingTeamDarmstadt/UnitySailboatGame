@@ -87,6 +87,7 @@ namespace SailSim.Protocol
             Application.runInBackground = true;
             var start = gameObject.AddComponent<TickStart>();
             var end = gameObject.AddComponent<TickEnd>();
+            gameObject.AddComponent<PhysicsStep>();
             start.Tick = () => { if (_session != null) _session.OnTickStart(); };
             end.Tick = () => { if (_session != null) _session.OnTickEnd(); };
             _ws = new WebSocketServer(host, port);

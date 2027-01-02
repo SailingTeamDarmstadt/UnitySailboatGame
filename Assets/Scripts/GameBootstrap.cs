@@ -576,18 +576,21 @@ namespace SailSim
             };
         }
 
-        /// <summary>Reload the scene, e.g. to build a new <see cref="Session"/>; statics carry choices across it.</summary>
-        public static void ReloadScene()
+        /// <summary>
+        /// Reload the scene, e.g. to build a new <see cref="Session"/>; statics carry choices across it. With ownPhysics
+        /// the new world gets a physics scene of its own, which Unity does not step: the caller has to.
+        /// </summary>
+        public static void ReloadScene(bool ownPhysics = false)
         {
+            var how = new LoadSceneParameters(LoadSceneMode.Single, ownPhysics ? LocalPhysicsMode.Physics3D : LocalPhysicsMode.None);
             Scene scene = SceneManager.GetActiveScene();
             if (scene.buildIndex >= 0)
             {
-                SceneManager.LoadScene(scene.buildIndex);
+                SceneManager.LoadScene(scene.buildIndex, how);
                 return;
             }
 #if UNITY_EDITOR
-            UnityEditor.SceneManagement.EditorSceneManager.LoadSceneInPlayMode(scene.path,
-                new LoadSceneParameters(LoadSceneMode.Single));
+            UnityEditor.SceneManagement.EditorSceneManager.LoadSceneInPlayMode(scene.path, how);
 #else
             Debug.LogWarning("SailSim: scene '" + scene.name + "' is not in the build settings; cannot reload it");
 #endif

@@ -229,8 +229,11 @@ reports whale hits.
 
 When the next session has the same islands, the built ground is carried over the reload (`IslandManager.Keep`,
 `TakeKept`): building it is nearly all the time a load takes. A river's current goes with it.
-It is inactive during the reload, so that its colliders leave the physics scene: with them left in, contacts
-between boats sometimes differed from one load to the next, which breaks lockstep's determinism.
+It is inactive during the reload, so that its colliders join the new world's physics scene as a fresh build's do.
+
+In lockstep every load gets a physics scene of its own (`GameBootstrap.ReloadScene(true)`), stepped by
+`PhysicsStep` after all other FixedUpdates. Unity's default physics scene outlives a scene reload, and contacts
+between boats then came out differently depending on which worlds had been loaded before.
 
 ### Integration (owned by the integrator – do not write these)
 

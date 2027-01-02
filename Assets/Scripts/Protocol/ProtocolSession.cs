@@ -265,7 +265,9 @@ namespace SailSim.Protocol
             _oldBoot = GameBootstrap.Instance;
             GameBootstrap.Session = plan.setup;
             IslandManager.Keep(plan.setup.map);
-            GameBootstrap.ReloadScene();
+            // lockstep: a new physics scene for every world. The default one outlives the reload, and contacts in it can
+            // come out differently depending on the worlds before (PhysicsStep steps the new one)
+            GameBootstrap.ReloadScene(_lockstep);
         }
 
         void ContinueLoad()
